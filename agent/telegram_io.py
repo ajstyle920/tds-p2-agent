@@ -1,0 +1,130 @@
+"""Thin wrapper around Telethon. The agent only talks to three chats:
+"bot" (@tdsiitmbot), "group" (your P2 group) and Saved Messages (owner log)."""
+import asyncio
+from datetime import timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+IST = ZoneInfo("Asia/Kolkata")
+CHATS = ("bot", "group")
+
+
+class TelegramIO:
+    def __init__(self, client, bot_entity, group_entity, me):
+        self.client = client
+        self.entities = {"bot": bot_entity, "group": group_entity}
+        self.me = me
+        self.last_seen = {"bot": 0, "group": 0}
+        self._names: dict[int, str] = {}
+
+    def entity(self, chat: str):
+        if chat not in CHATS:
+            raise ValueError(f"chat must be one of {CHATS}")
+        ent = self.entities[chat]
+        if ent is None:
+            raise ValueError("P2 group is not configured yet (run login.py or set P2_GROUP).")
+        return ent
+
+    async def _name(self, msg) -> str:
+        sid = msg.sender_id
+        if sid is None:
+            return "channel"
+        if sid == self.me.id:
+            return "ME"
+        if sid in self._names:
+            return self._names[sid]
+        try:
+            s = await msg.get_sender()
+            name = getattr(s, "username", None)
+            name = "@" + name if name else " ".join(
+                x for x in (getattr(s, "first_name", ""), getattr(s, "last_name", "")) if x
+            ) or str(sid)
+        except Exception:
+            name = str(sid)
+        self._names[sid] = name
+        return name
+
+    async def format(self, msg) -> str:
+        when = msg.date.replace(tzinfo=timezone.utc).astimezone(IST).strftime("%d %b %H:%M IST")
+        head = f"#{msg.id} [{when}] {await self._name(msg)}"
+        if msg.reply_to_msg_id:
+            head += f" (reply to #{msg.reply_to_msg_id})"
+        if getattr(msg, "edit_date", None):
+            head += " (edited)"
+        lines = [head + ":", (msg.message or "").strip()]
+        if msg.file is not None:
+            lines.append(f"  [attachment: {msg.file.name or msg.file.mime_type} {msg.file.size or ''} bytes]")
+        if msg.buttons:
+            rows = [" ".join(f"[{b.text}]" for b in row) for row in msg.buttons]
+            lines.append("  buttons: " + " | ".join(rows))
+        return "\n".join(l for l in lines if l)
+
+    def _seen(self, chat: str, msgs):
+        for m in msgs:
+            self.last_seen[chat] = max(self.last_seen[chat], m.id)
+
+    async def read(self, chat: str, limit: int = 20) -> str:
+        msgs = await self.client.get_messages(self.entity(chat), limit=max(1, min(limit, 60)))
+        msgs = list(reversed([m for m in msgs if m]))
+        self._seen(chat, msgs)
+        return "\n\n".join([await self.format(m) for m in msgs]) or "(no messages)"
+
+    async def latest_id(self, chat: str) -> int:
+        msgs = await self.client.get_messages(self.entity(chat), limit=1)
+        return msgs[0].id if msgs else 0
+
+    async def wait_new(self, chat: str, after_id: int, timeout: float = 20, settle: float = 3) -> str:
+        """Wait for replies after `after_id` (e.g. the bot's answer). Returns formatted text."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        found = []
+        while loop.time() < end:
+            await asyncio.sleep(2)
+            msgs = await self.client.get_messages(self.entity(chat), min_id=after_id, limit=20)
+            new = [m for m in msgs if m and m.sender_id != self.me.id]
+            if new:
+                await asyncio.sleep(settle)  # bots often send several messages
+                msgs = await self.client.get_messages(self.entity(chat), min_id=after_id, limit=20)
+                found = list(reversed([m for m in msgs if m and m.sender_id != self.me.id]))
+                break
+        self._seen(chat, found)
+        if not found:
+            return "(no reply yet)"
+        return "\n\n".join([await self.format(m) for m in found])
+
+    async def send(self, chat: str, text: str, reply_to: int | None = None) -> int:
+        msg = await self.client.send_message(self.entity(chat), text, reply_to=reply_to)
+        self._seen(chat, [msg])
+        return msg.id
+
+    async def click(self, chat: str, message_id: int, button_text: str) -> str:
+        ent = self.entity(chat)
+        msg = await self.client.get_messages(ent, ids=message_id)
+        if not msg or not msg.buttons:
+            return f"Message #{message_id} has no buttons."
+        before = await self.latest_id(chat)
+        try:
+            result = await msg.click(text=button_text)
+        except Exception as e:  # noqa: BLE001
+            return f"Click failed: {e}"
+        extra = ""
+        if isinstance(result, str):  # URL button
+            extra = f"Button opened URL: {result}\n"
+        elif result is not None and getattr(result, "message", None):
+            extra = f"Bot popup: {result.message}\n"
+        await asyncio.sleep(2)
+        updated = await self.client.get_messages(ent, ids=message_id)
+        out = extra + "Clicked message now reads:\n" + (await self.format(updated) if updated else "(deleted)")
+        new = await self.wait_new(chat, before, timeout=10)
+        return out + "\n\nNew messages:\n" + new
+
+    async def download(self, chat: str, message_id: int, dest_dir: Path) -> str:
+        msg = await self.client.get_messages(self.entity(chat), ids=message_id)
+        if not msg or msg.file is None:
+            return f"Message #{message_id} has no attachment."
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        path = await msg.download_media(file=str(dest_dir) + "/")
+        return f"Saved to {path}"
+
+    async def notify_owner(self, text: str) -> None:
+        await self.client.send_message("me", "🤖 P2 agent: " + text[:3900])

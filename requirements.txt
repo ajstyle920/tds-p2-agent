@@ -1,0 +1,12 @@
+telethon>=1.36
+cryptg>=0.4
+openai>=1.40
+httpx>=0.27
+# libraries available to task code
+pandas
+numpy
+requests
+beautifulsoup4
+lxml
+pillow
+python-dateutil

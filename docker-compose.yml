@@ -1,0 +1,12 @@
+services:
+  agent:
+    build: .
+    env_file: .env
+    volumes:
+      - ./data:/data   # Telegram session, notes, logs (keep private)
+      - ./work:/work   # scratch folder for task code
+    restart: unless-stopped
+    mem_limit: 700m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
