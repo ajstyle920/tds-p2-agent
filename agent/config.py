@@ -18,6 +18,7 @@ class Config:
     llm_base_url: str
     llm_api_key: str
     model: str
+    task_model: str
     bot_username: str
     group: str  # numeric chat id or exact title; may be empty until login.py picks it
     data_dir: Path
@@ -56,6 +57,7 @@ def load(require_llm: bool = True) -> Config:
         llm_base_url=os.environ.get("LLM_BASE_URL", "https://aipipe.org/openai/v1"),
         llm_api_key=_req("AIPIPE_TOKEN") if require_llm else os.environ.get("AIPIPE_TOKEN", ""),
         model=os.environ.get("LLM_MODEL", "gpt-4.1-mini"),
+        task_model=os.environ.get("LLM_TASK_MODEL", "gpt-5.4-mini"),
         bot_username=os.environ.get("BOT_USERNAME", "tdsiitmbot").lstrip("@"),
         group=group,
         data_dir=data_dir,

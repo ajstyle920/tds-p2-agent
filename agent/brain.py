@@ -54,22 +54,24 @@ class Brain:
         text = p.read_text()
         return text[-6000:] if len(text) > 6000 else text
 
-    async def _complete(self, messages):
+    async def _complete(self, messages, model):
+        kw = dict(model=model, messages=messages, tools=TOOL_SPECS, tool_choice="auto")
+        if model.startswith("gpt-4"):
+            kw["temperature"] = 0.2
+        elif model.startswith(("gpt-5", "o")):
+            kw["reasoning_effort"] = "low"
         last = None
         for attempt in range(4):
             try:
-                return await asyncio.to_thread(
-                    self.llm.chat.completions.create,
-                    model=self.cfg.model, messages=messages, tools=TOOL_SPECS,
-                    tool_choice="auto", temperature=0.2,
-                )
+                return await asyncio.to_thread(self.llm.chat.completions.create, **kw)
             except Exception as e:  # noqa: BLE001
                 last = e
                 log.warning("LLM call failed (%s), retrying", e)
                 await asyncio.sleep(5 * (attempt + 1))
         raise RuntimeError(f"LLM unavailable: {last}")
 
-    async def run(self, trigger: str) -> dict:
+    async def run(self, trigger: str, model: str | None = None) -> dict:
+        model = model or self.cfg.model
         guard = self.guard_factory()
         tools = Tools(self.cfg, self.tg, guard, self.cfg.notes_path)
         now = datetime.now(IST).strftime("%A %d %B %Y, %H:%M IST")
@@ -83,7 +85,7 @@ class Brain:
             {"role": "user", "content": "\n".join(context)},
         ]
         for step in range(self.cfg.max_steps):
-            resp = await self._complete(messages)
+            resp = await self._complete(messages, model)
             msg = resp.choices[0].message
             entry = {"role": "assistant", "content": msg.content or ""}
             if msg.tool_calls:
@@ -105,4 +107,4 @@ class Brain:
                 break
         else:
             tools.finished = f"Stopped after {self.cfg.max_steps} steps without finishing."
-        return {"summary": tools.finished, "actions": tools.actions, "steps": step + 1}
+        return {"summary": tools.finished, "actions": tools.actions, "steps": step + 1, "model": model}

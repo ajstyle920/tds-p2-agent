@@ -139,11 +139,11 @@ async def main():
                 pending.append(("bot", 0, "Edited bot message #%d: %s" % (ev.id, text[:400])))
                 wake.set()
 
-    async def run(trigger: str):
-        log.info("RUN: %s", trigger[:300])
+    async def run(trigger: str, model: str):
+        log.info("RUN [%s]: %s", model, trigger[:300])
         quiet_until[0] = float("inf")
         try:
-            result = await brain.run(trigger)
+            result = await brain.run(trigger, model)
         except Exception as e:  # noqa: BLE001
             log.exception("run failed")
             if time.time() - state.get("last_error_notice", 0) > 1800:
@@ -187,10 +187,12 @@ async def main():
                     trigger += "\nAlso new: " + "; ".join(f"[{c} #{i}] {t}" for c, i, t in others)
             else:
                 trigger = "New messages arrived:\n" + "\n".join(f"[{c} #{i}] {t}" for c, i, t in batch)
-            await run(trigger)
+            # Real tasks get the stronger model; quiet routine checks use the cheap one.
+            routine_only = all(p[0] == "check" for p in batch)
+            await run(trigger, cfg.model if routine_only else cfg.task_model)
 
-    log.info("Online as %s (id %s). Bot=@%s Group=%s Model=%s",
-             owner, me.id, cfg.bot_username, getattr(group, "title", None), cfg.model)
+    log.info("Online as %s (id %s). Bot=@%s Group=%s Models: tasks=%s routine=%s",
+             owner, me.id, cfg.bot_username, getattr(group, "title", None), cfg.task_model, cfg.model)
     if not state.get("announced"):
         await tg.notify_owner(
             f"Online. Watching @{cfg.bot_username}" +

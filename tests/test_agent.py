@@ -14,7 +14,7 @@ from agent.tools import Guard, Tools
 
 def make_cfg(tmp: Path) -> Config:
     return Config(api_id=1, api_hash="hash_SECRET_123456", llm_base_url="x", llm_api_key="tok_SECRET_abcdef",
-                  model="m", bot_username="tdsiitmbot", group="1", data_dir=tmp / "data",
+                  model="gpt-4.1-mini", task_model="gpt-5.4-mini", bot_username="tdsiitmbot", group="1", data_dir=tmp / "data",
                   work_dir=tmp / "work", games_check_hours=3, max_steps=10,
                   max_sends_per_run=5, group_sends_per_hour=2)
 
@@ -65,6 +65,7 @@ class ScriptedLLM:
 
     def create(self, **kw):
         self.seen.append(list(kw["messages"]))
+        self.kwargs = kw
         calls = self.turns.pop(0)
         msg = NS(content="", tool_calls=calls or None)
         return NS(choices=[NS(message=msg)])
@@ -194,3 +195,14 @@ def test_telegram_io_formatting_and_waiting():
     assert "Guess recorded" in got and "#11" not in got
     with pytest.raises(ValueError):
         tg.entity("me")
+
+
+def test_model_specific_params(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg.data_dir.mkdir(parents=True)
+    llm = ScriptedLLM([[tool_call("finish", {"summary": "x"})], [tool_call("finish", {"summary": "y"})]])
+    b = Brain(cfg, FakeTG(), llm, lambda: Guard(cfg, {}), "A")
+    r = asyncio.run(b.run("t", "gpt-5.4-mini"))
+    assert r["model"] == "gpt-5.4-mini" and llm.kwargs["reasoning_effort"] == "low" and "temperature" not in llm.kwargs
+    asyncio.run(b.run("t"))
+    assert llm.kwargs["model"] == "gpt-4.1-mini" and llm.kwargs["temperature"] == 0.2
