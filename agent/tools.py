@@ -4,6 +4,7 @@ import json
 import os
 import pwd
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -134,7 +135,7 @@ def _demote():
 
 def _sandbox_env(cfg) -> dict:
     return {
-        "PATH": "/work/.local/bin:/usr/local/bin:/usr/bin:/bin",
+        "PATH": f"/work/.local/bin:{os.path.dirname(sys.executable)}:/usr/local/bin:/usr/bin:/bin",
         "HOME": str(cfg.work_dir),
         "LANG": "C.UTF-8",
         "PYTHONUNBUFFERED": "1",
