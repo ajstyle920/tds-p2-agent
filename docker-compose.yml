@@ -1,6 +1,9 @@
 services:
   agent:
-    build: .
+    build:
+      context: .
+      network: host   # avoids PyPI timeouts on some cloud VMs
+    network_mode: host
     env_file: .env
     volumes:
       - ./data:/data   # Telegram session, notes, logs (keep private)

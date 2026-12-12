@@ -37,7 +37,10 @@ TARCMD=(tar); tar -C "$DIR" -cf /dev/null .env data 2>/dev/null || TARCMD=(sudo 
 "${TARCMD[@]}" -C "$DIR" -czf - .env data | "${SSH[@]}" 'sudo tar -C ~/tds-p2-agent -xzf - && sudo chmod 600 ~/tds-p2-agent/.env'
 
 say "Building and starting on the server"
-"${SSH[@]}" 'cd ~/tds-p2-agent && sudo docker compose up -d --build 2>&1 | tail -3 && sleep 15 && sudo docker compose logs --tail 10'
+"${SSH[@]}" 'set -o pipefail; cd ~/tds-p2-agent && sudo docker compose up -d --build 2>&1 | tail -5' \
+  || { echo "Build failed on the server. Restarting the agent on this Mac so nothing is missed."; (cd "$DIR" && docker compose up -d); exit 1; }
+sleep 15
+"${SSH[@]}" 'cd ~/tds-p2-agent && sudo docker compose logs --tail 10'
 
 say "Done"
 echo "The agent now runs 24/7 on $IP, even with your Mac off."
