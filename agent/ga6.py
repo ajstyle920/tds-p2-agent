@@ -80,9 +80,9 @@ class Publisher:
         self.repo = os.environ.get("GITHUB_PUBLISH_REPO", "ajstyle920/tds-ga6-chart")
         owner, name = self.repo.split("/")
         self.pages = f"https://{owner}.github.io/{name}/"
-        self.dir = cfg.data_dir / "publish-repo"
-        self.key = cfg.data_dir / "github_deploy_key"
-        self.work = cfg.work_dir
+        self.dir = (cfg.data_dir / "publish-repo").resolve()
+        self.key = (cfg.data_dir / "github_deploy_key").resolve()
+        self.work = cfg.work_dir.resolve()
 
     @property
     def available(self) -> bool:
