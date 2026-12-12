@@ -196,7 +196,11 @@ async def main():
                                               "On your Mac run: cd ~/tds-p2-agent && bash ga6-login.sh")
                     await asyncio.sleep(600)
                     continue
-                state["ga6_last_ok"] = time.time()
+                if time.time() - state.get("ga6_last_ok", 0) > 3600:
+                    log.info("GA6 watcher OK: logged in, chart %s, best score %s",
+                             "OPEN" if status["open"] else "closed", status.get("best"))
+                    state["ga6_last_ok"] = time.time()
+                    save_state(cfg, state)
                 if status["open"] and (status.get("best") or 0) < 1:
                     key = hashlib.sha1(status["text"][:400].encode()).hexdigest()[:10]
                     attempts[key] = attempts.get(key, 0) + 1
