@@ -7,7 +7,8 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+ && python -m playwright install --with-deps chromium
 COPY . .
 
 ENV PYTHONUNBUFFERED=1 DATA_DIR=/data WORK_DIR=/work TZ=Asia/Kolkata

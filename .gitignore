@@ -5,3 +5,4 @@ work/
 *.session-journal
 __pycache__/
 .pytest_cache/
+.ga6venv/

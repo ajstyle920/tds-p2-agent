@@ -106,3 +106,19 @@ Its runs survive reboots (`restart: unless-stopped`). If it errors, it messages 
 pip install -r requirements.txt pytest && python -m pytest -q
 ```
 Offline tests with a fake Telegram and a scripted model: full solve → submit → verify loop, guardrails, rate limits, step limit, sandbox env.
+
+---
+
+## GA6 "anytime" question (The chart without a CSV)
+
+The server also keeps GA6 open in a headless browser and checks the chart question every minute.
+When it opens, the agent reads the chart (screenshot + page HTML), builds what is asked, publishes the
+files to **ajstyle920/tds-ga6-chart** (GitHub Pages: `https://ajstyle920.github.io/tds-ga6-chart/`),
+waits for the link to go live, submits it, checks, and saves. It messages you on Telegram when the
+chart opens and after it submits.
+
+- GitHub access: a deploy key on the server that can write only to that one repo.
+- GA6 login: run once on your Mac: `cd ~/tds-p2-agent && git pull -q && bash ga6-login.sh`
+  (opens Chrome; sign in to GA6). If Google blocks that window: `bash ga6-login.sh --paste`.
+  If the login ever expires, the agent tells you on Telegram; run it again.
+- Saving never lowers your saved score: if "Check all" scores lower than your saved score, it doesn't save and tells you.

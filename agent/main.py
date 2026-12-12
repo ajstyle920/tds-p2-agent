@@ -13,6 +13,7 @@ from telethon import TelegramClient, events
 
 from . import config as config_mod
 from .brain import Brain
+from . import ga6 as ga6_mod
 from .telegram_io import TelegramIO
 from .tools import Guard
 
@@ -101,6 +102,7 @@ async def main():
 
     pending: list[tuple[str, int, str]] = []
     quiet_until = [0.0]
+    run_lock = asyncio.Lock()  # one brain run at a time (Telegram and GA6 share it)
     wake = asyncio.Event()
 
     def relevant_group_msg(ev) -> bool:
@@ -139,11 +141,12 @@ async def main():
                 pending.append(("bot", 0, "Edited bot message #%d: %s" % (ev.id, text[:400])))
                 wake.set()
 
-    async def run(trigger: str, model: str):
+    async def run(trigger: str, model: str, **kw):
+      async with run_lock:
         log.info("RUN [%s]: %s", model, trigger[:300])
         quiet_until[0] = float("inf")
         try:
-            result = await brain.run(trigger, model)
+            result = await brain.run(trigger, model, **kw)
         except Exception as e:  # noqa: BLE001
             log.exception("run failed")
             if time.time() - state.get("last_error_notice", 0) > 1800:
@@ -151,12 +154,68 @@ async def main():
                 await tg.notify_owner(f"Run failed: {type(e).__name__}: {e}. I'll retry on the next message or check.")
             save_state(cfg, state)
             quiet_until[0] = time.time() + 60
-            return
+            return None
         quiet_until[0] = time.time() + 60
         log.info("DONE in %s steps: %s", result["steps"], result["summary"])
         if result["actions"]:
             await tg.notify_owner("\n".join(result["actions"][-10:]) + "\n\n" + result["summary"])
         save_state(cfg, state)
+        return result
+
+    def throttled(key: str, seconds: float) -> bool:
+        """True if `key` has not fired in the last `seconds` (and marks it fired)."""
+        if time.time() - state.get(key, 0) < seconds:
+            return False
+        state[key] = time.time()
+        save_state(cfg, state)
+        return True
+
+    async def ga6_loop():
+        """Watch GA6's anytime question; when it opens, run the brain with GA6 tools."""
+        if os.environ.get("GA6_ENABLED", "1") != "1":
+            return
+        gb = ga6_mod.GA6Browser(cfg)
+        pub = ga6_mod.Publisher(cfg)
+        poll_every = int(os.environ.get("GA6_POLL_SECONDS", "60"))
+        attempts: dict[str, int] = {}
+        await asyncio.sleep(20)
+        while True:
+            try:
+                if not gb.has_login:
+                    if throttled("ga6_nologin_notice", 24 * 3600):
+                        await tg.notify_owner("GA6 watcher is waiting for a login. On your Mac run: "
+                                              "cd ~/tds-p2-agent && git pull -q && bash ga6-login.sh")
+                    await asyncio.sleep(300)
+                    continue
+                async with run_lock:
+                    status = await gb.poll()
+                if not status["logged_in"]:
+                    log.warning("GA6: not logged in")
+                    if throttled("ga6_logout_notice", 6 * 3600):
+                        await tg.notify_owner("GA6 login has expired, so I can't watch the chart question. "
+                                              "On your Mac run: cd ~/tds-p2-agent && bash ga6-login.sh")
+                    await asyncio.sleep(600)
+                    continue
+                state["ga6_last_ok"] = time.time()
+                if status["open"] and (status.get("best") or 0) < 1:
+                    key = hashlib.sha1(status["text"][:400].encode()).hexdigest()[:10]
+                    attempts[key] = attempts.get(key, 0) + 1
+                    if attempts[key] <= 4:
+                        if attempts[key] == 1:
+                            await tg.notify_owner("GA6 chart question is OPEN. Working on it now.")
+                        trigger = (f"GA6 question '{ga6_mod.QUESTION_TITLE}' is OPEN now (attempt {attempts[key]}). "
+                                   f"It closes soon, so work fast. Current card text:\n{status['text'][:3000]}")
+                        extra = ga6_mod.GA6Tools(gb, pub, owner)
+                        await run(trigger, cfg.task_model, extra=extra, include_telegram=False)
+                        await asyncio.sleep(30)
+                        continue
+                elif status["open"]:
+                    log.info("GA6 chart open but best score already %s", status.get("best"))
+            except Exception:  # noqa: BLE001
+                log.exception("GA6 watcher error; restarting browser")
+                await gb.stop()
+                await asyncio.sleep(60)
+            await asyncio.sleep(poll_every)
 
     async def worker():
         interval = cfg.games_check_hours * 3600
@@ -202,6 +261,7 @@ async def main():
         save_state(cfg, state)
 
     asyncio.create_task(worker())
+    asyncio.create_task(ga6_loop())
     await client.run_until_disconnected()
 
 

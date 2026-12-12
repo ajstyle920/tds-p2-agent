@@ -9,6 +9,7 @@ id runner >/dev/null 2>&1 || useradd --create-home --home-dir /work runner
 python3 -m venv /opt/tds-agent/venv
 /opt/tds-agent/venv/bin/pip install -q --upgrade pip
 /opt/tds-agent/venv/bin/pip install -q --timeout 60 -r "$APP/requirements.txt"
+/opt/tds-agent/venv/bin/python -m playwright install --with-deps chromium >/dev/null
 mkdir -p "$APP/data" /work && chmod 700 "$APP/data" && chown runner:runner /work
 cat > /etc/systemd/system/tds-agent.service <<UNIT
 [Unit]

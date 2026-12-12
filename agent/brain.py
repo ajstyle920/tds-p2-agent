@@ -54,11 +54,11 @@ class Brain:
         text = p.read_text()
         return text[-6000:] if len(text) > 6000 else text
 
-    async def _complete(self, messages):
+    async def _complete(self, messages, specs=TOOL_SPECS):
         model = self.active_model
         last = None
         for attempt in range(4):
-            kw = dict(model=model, messages=messages, tools=TOOL_SPECS, tool_choice="auto")
+            kw = dict(model=model, messages=messages, tools=specs, tool_choice="auto")
             if model.startswith("gpt-4"):
                 kw["temperature"] = 0.2
             try:
@@ -75,23 +75,30 @@ class Brain:
                 await asyncio.sleep(5 * (attempt + 1))
         raise RuntimeError(f"LLM unavailable: {last}")
 
-    async def run(self, trigger: str, model: str | None = None) -> dict:
+    async def run(self, trigger: str, model: str | None = None, extra=None,
+                  include_telegram: bool = True) -> dict:
+        """extra: optional object with .specs, .names, .prompt, async .dispatch() and .actions
+        (e.g. GA6Tools). A tool may return {"text": ..., "image_b64": ...} to show the model an image."""
         model = model or self.cfg.model
         self.active_model = model
         guard = self.guard_factory()
         tools = Tools(self.cfg, self.tg, guard, self.cfg.notes_path)
+        specs = TOOL_SPECS + (extra.specs if extra else [])
         now = datetime.now(IST).strftime("%A %d %B %Y, %H:%M IST")
-        context = [f"Trigger: {trigger}", "", "=== Recent @%s chat ===" % self.cfg.bot_username,
-                   await self.tg.read("bot", 12)]
-        if self.tg.entities.get("group") is not None:
-            context += ["", "=== Recent P2 group chat ===", await self.tg.read("group", 12)]
+        context = [f"Trigger: {trigger}"]
+        if include_telegram:
+            context += ["", "=== Recent @%s chat ===" % self.cfg.bot_username, await self.tg.read("bot", 12)]
+            if self.tg.entities.get("group") is not None:
+                context += ["", "=== Recent P2 group chat ===", await self.tg.read("group", 12)]
+        system = SYSTEM_PROMPT.format(owner=self.owner, bot=self.cfg.bot_username, now=now, notes=self._notes())
+        if extra and getattr(extra, "prompt", ""):
+            system += "\n" + extra.prompt
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT.format(
-                owner=self.owner, bot=self.cfg.bot_username, now=now, notes=self._notes())},
+            {"role": "system", "content": system},
             {"role": "user", "content": "\n".join(context)},
         ]
         for step in range(self.cfg.max_steps):
-            resp = await self._complete(messages)
+            resp = await self._complete(messages, specs)
             msg = resp.choices[0].message
             entry = {"role": "assistant", "content": msg.content or ""}
             if msg.tool_calls:
@@ -103,14 +110,27 @@ class Brain:
             if not msg.tool_calls:
                 tools.finished = tools.finished or (msg.content or "No action needed.")
                 break
+            images = []
             for tc in msg.tool_calls:
                 args = parse_args(tc.function.arguments)
                 log.info("tool %s %s", tc.function.name, str(args)[:300])
-                result = await tools.dispatch(tc.function.name, args)
+                if extra and tc.function.name in extra.names:
+                    result = await extra.dispatch(tc.function.name, args)
+                else:
+                    result = await tools.dispatch(tc.function.name, args)
+                if isinstance(result, dict):
+                    if result.get("image_b64"):
+                        images.append((tc.function.name, result["image_b64"]))
+                    result = result.get("text", "")
                 log.info("  -> %s", result[:300].replace("\n", " | "))
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+            for name, b64 in images:  # images must come after all tool results
+                messages.append({"role": "user", "content": [
+                    {"type": "text", "text": f"Image returned by {name}:"},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}]})
             if tools.finished:
                 break
         else:
             tools.finished = f"Stopped after {self.cfg.max_steps} steps without finishing."
-        return {"summary": tools.finished, "actions": tools.actions, "steps": step + 1, "model": self.active_model}
+        actions = tools.actions + (list(getattr(extra, "actions", [])) if extra else [])
+        return {"summary": tools.finished, "actions": actions, "steps": step + 1, "model": self.active_model}
