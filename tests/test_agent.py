@@ -203,6 +203,30 @@ def test_model_specific_params(tmp_path):
     llm = ScriptedLLM([[tool_call("finish", {"summary": "x"})], [tool_call("finish", {"summary": "y"})]])
     b = Brain(cfg, FakeTG(), llm, lambda: Guard(cfg, {}), "A")
     r = asyncio.run(b.run("t", "gpt-5.4-mini"))
-    assert r["model"] == "gpt-5.4-mini" and llm.kwargs["reasoning_effort"] == "low" and "temperature" not in llm.kwargs
+    assert r["model"] == "gpt-5.4-mini" and "reasoning_effort" not in llm.kwargs and "temperature" not in llm.kwargs
     asyncio.run(b.run("t"))
     assert llm.kwargs["model"] == "gpt-4.1-mini" and llm.kwargs["temperature"] == 0.2
+
+
+def test_falls_back_when_strong_model_rejects(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg.data_dir.mkdir(parents=True)
+
+    class Bad(Exception):
+        status_code = 400
+
+    class LLM:
+        def __init__(self):
+            self.models = []
+            self.chat = NS(completions=NS(create=self.create))
+
+        def create(self, **kw):
+            self.models.append(kw["model"])
+            if kw["model"] == "gpt-5.4-mini":
+                raise Bad("not supported")
+            return NS(choices=[NS(message=NS(content="", tool_calls=[tool_call("finish", {"summary": "ok"})]))])
+
+    llm = LLM()
+    r = asyncio.run(Brain(cfg, FakeTG(), llm, lambda: Guard(cfg, {}), "A").run("t", "gpt-5.4-mini"))
+    assert r["summary"] == "ok" and r["model"] == "gpt-4.1-mini"
+    assert llm.models == ["gpt-5.4-mini", "gpt-4.1-mini"]
