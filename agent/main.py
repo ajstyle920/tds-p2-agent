@@ -170,6 +170,23 @@ async def main():
         save_state(cfg, state)
         return True
 
+    async def fetch_games() -> str:
+        async with run_lock:
+            before = await tg.latest_id("bot")
+            sent = await tg.send("bot", "/games")
+            return await tg.wait_new("bot", max(before, sent), timeout=30)
+
+    def games_need_action(text: str) -> bool:
+        """True if /games shows unfinished games or anything changed since the last check."""
+        if not text or text == "(no reply yet)":
+            return True  # couldn't tell: let the model look
+        norm = re.sub(r"#\d+ \[[^\]]*\]", "", text)                     # message ids/times
+        norm = re.sub(r"You have \d+ changes? left today[^.\n]*\.?", "", norm)
+        digest = hashlib.sha1(norm.encode()).hexdigest()
+        changed = digest != state.get("last_games_digest")
+        state["last_games_digest"] = digest
+        return "Not attempted" in text or changed
+
     async def ga6_loop():
         """Watch GA6's anytime question; when it opens, run the brain with GA6 tools."""
         if os.environ.get("GA6_ENABLED", "1") != "1":
@@ -240,19 +257,29 @@ async def main():
             pending.clear()
             if not batch:
                 continue
+            others = [p for p in batch if p[0] != "check"]
             if any(p[0] == "check" for p in batch):
+                # Routine check: always send /games ourselves (a model may skip it), and only
+                # wake the model if the reply shows something new or unfinished.
                 state["last_games_check"] = time.time()
-                trigger = ("Routine check. Send /games to the bot, then handle every game that is "
-                           "'Not attempted' or needs an update and is still open. Also act on anything "
-                           "new in the group. If nothing needs doing, just finish.")
-                others = [p for p in batch if p[0] != "check"]
+                try:
+                    games = await fetch_games()
+                except Exception as e:  # noqa: BLE001
+                    log.warning("Routine /games failed: %s", e)
+                    games = ""
+                needs = games_need_action(games)
+                save_state(cfg, state)
+                if not needs and not others:
+                    log.info("Routine check: /games shows nothing new or unfinished")
+                    continue
+                trigger = ("Routine check found something to handle. I already sent /games; its reply is:\n"
+                           f"{games[:3500]}\n\nHandle every game that is 'Not attempted', new, or can "
+                           "still be improved and is open. If nothing really needs doing, just finish.")
                 if others:
                     trigger += "\nAlso new: " + "; ".join(f"[{c} #{i}] {t}" for c, i, t in others)
             else:
-                trigger = "New messages arrived:\n" + "\n".join(f"[{c} #{i}] {t}" for c, i, t in batch)
-            # Real tasks get the stronger model; quiet routine checks use the cheap one.
-            routine_only = all(p[0] == "check" for p in batch)
-            await run(trigger, cfg.model if routine_only else cfg.task_model)
+                trigger = "New messages arrived:\n" + "\n".join(f"[{c} #{i}] {t}" for c, i, t in others)
+            await run(trigger, cfg.task_model)
 
     log.info("Online as %s (id %s). Bot=@%s Group=%s Models: tasks=%s routine=%s",
              owner, me.id, cfg.bot_username, getattr(group, "title", None), cfg.task_model, cfg.model)
