@@ -10,4 +10,5 @@ requests
 beautifulsoup4
 lxml
 pillow
+matplotlib
 python-dateutil
