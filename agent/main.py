@@ -8,6 +8,7 @@ import re
 import sys
 import time
 
+import httpx
 from openai import OpenAI
 from telethon import TelegramClient, events
 
@@ -187,6 +188,30 @@ async def main():
         state["last_games_digest"] = digest
         return "Not attempted" in text or changed
 
+    async def aipipe_remaining() -> float | None:
+        """Dollars left in this week's AI Pipe budget, or None if unknown."""
+        try:
+            async with httpx.AsyncClient(timeout=20) as c:
+                r = await c.get(cfg.llm_base_url.split("/openai")[0] + "/usage",
+                                headers={"Authorization": f"Bearer {cfg.llm_api_key}"})
+            d = r.json()
+            return float(d["limit"]) - float(d["cost"])
+        except Exception as e:  # noqa: BLE001
+            log.warning("Couldn't read AI Pipe usage: %s", e)
+            return None
+
+    async def pick_ga6_model() -> str:
+        """Strongest model the remaining budget comfortably allows."""
+        left = await aipipe_remaining()
+        if left is None or left >= 0.75:
+            model = cfg.ga6_model
+        elif left >= 0.25:
+            model = cfg.task_model
+        else:
+            model = cfg.model
+        log.info("GA6 run will use %s (AI Pipe budget left: %s)", model, left)
+        return model
+
     async def ga6_loop():
         """Watch GA6's anytime question; when it opens, run the brain with GA6 tools."""
         if os.environ.get("GA6_ENABLED", "1") != "1":
@@ -227,7 +252,8 @@ async def main():
                         trigger = (f"GA6 question '{ga6_mod.QUESTION_TITLE}' is OPEN now (attempt {attempts[key]}). "
                                    f"It closes soon, so work fast. Current card text:\n{status['text'][:3000]}")
                         extra = ga6_mod.GA6Tools(gb, pub, owner)
-                        await run(trigger, cfg.task_model, extra=extra, include_telegram=False)
+                        model = await pick_ga6_model()
+                        await run(trigger, model, extra=extra, include_telegram=False)
                         await asyncio.sleep(30)
                         continue
                 elif status["open"]:
@@ -281,8 +307,8 @@ async def main():
                 trigger = "New messages arrived:\n" + "\n".join(f"[{c} #{i}] {t}" for c, i, t in others)
             await run(trigger, cfg.task_model)
 
-    log.info("Online as %s (id %s). Bot=@%s Group=%s Models: tasks=%s routine=%s",
-             owner, me.id, cfg.bot_username, getattr(group, "title", None), cfg.task_model, cfg.model)
+    log.info("Online as %s (id %s). Bot=@%s Group=%s Models: tasks=%s ga6=%s fallback=%s",
+             owner, me.id, cfg.bot_username, getattr(group, "title", None), cfg.task_model, cfg.ga6_model, cfg.model)
     if not state.get("announced"):
         await tg.notify_owner(
             f"Online. Watching @{cfg.bot_username}" +

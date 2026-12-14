@@ -19,6 +19,7 @@ class Config:
     llm_api_key: str
     model: str
     task_model: str
+    ga6_model: str
     bot_username: str
     group: str  # numeric chat id or exact title; may be empty until login.py picks it
     data_dir: Path
@@ -58,6 +59,7 @@ def load(require_llm: bool = True) -> Config:
         llm_api_key=_req("AIPIPE_TOKEN") if require_llm else os.environ.get("AIPIPE_TOKEN", ""),
         model=os.environ.get("LLM_MODEL", "gpt-4.1-mini"),
         task_model=os.environ.get("LLM_TASK_MODEL", "gpt-5.4-mini"),
+        ga6_model=os.environ.get("LLM_GA6_MODEL", "gpt-5.5"),
         bot_username=os.environ.get("BOT_USERNAME", "tdsiitmbot").lstrip("@"),
         group=group,
         data_dir=data_dir,

@@ -14,7 +14,7 @@ from agent.tools import Guard, Tools
 
 def make_cfg(tmp: Path) -> Config:
     return Config(api_id=1, api_hash="hash_SECRET_123456", llm_base_url="x", llm_api_key="tok_SECRET_abcdef",
-                  model="gpt-4.1-mini", task_model="gpt-5.4-mini", bot_username="tdsiitmbot", group="1", data_dir=tmp / "data",
+                  model="gpt-4.1-mini", task_model="gpt-5.4-mini", ga6_model="gpt-5.5", bot_username="tdsiitmbot", group="1", data_dir=tmp / "data",
                   work_dir=tmp / "work", games_check_hours=3, max_steps=10,
                   max_sends_per_run=5, group_sends_per_hour=2)
 
@@ -230,3 +230,26 @@ def test_falls_back_when_strong_model_rejects(tmp_path):
     r = asyncio.run(Brain(cfg, FakeTG(), llm, lambda: Guard(cfg, {}), "A").run("t", "gpt-5.4-mini"))
     assert r["summary"] == "ok" and r["model"] == "gpt-4.1-mini"
     assert llm.models == ["gpt-5.4-mini", "gpt-4.1-mini"]
+
+
+def test_fallback_chain_from_ga6_model(tmp_path):
+    cfg = make_cfg(tmp_path)
+    cfg.data_dir.mkdir(parents=True)
+
+    class Bad(Exception):
+        status_code = 400
+
+    class LLM:
+        def __init__(self):
+            self.models = []
+            self.chat = NS(completions=NS(create=self.create))
+
+        def create(self, **kw):
+            self.models.append(kw["model"])
+            if kw["model"] in ("gpt-5.5", "gpt-5.4-mini"):
+                raise Bad("nope")
+            return NS(choices=[NS(message=NS(content="", tool_calls=[tool_call("finish", {"summary": "ok"})]))])
+
+    llm = LLM()
+    r = asyncio.run(Brain(cfg, FakeTG(), llm, lambda: Guard(cfg, {}), "A").run("t", "gpt-5.5"))
+    assert llm.models == ["gpt-5.5", "gpt-5.4-mini", "gpt-4.1-mini"] and r["model"] == "gpt-4.1-mini"

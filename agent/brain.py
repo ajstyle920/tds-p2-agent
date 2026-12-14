@@ -67,9 +67,10 @@ class Brain:
                 last = e
                 status = getattr(e, "status_code", None)
                 if status in (400, 404) and model != self.cfg.model:
-                    # The stronger model rejected the request; fall back to the default one.
-                    log.warning("Model %s rejected request (%s); falling back to %s", model, e, self.cfg.model)
-                    model = self.active_model = self.cfg.model
+                    # The model rejected the request; step down: GA6 model -> task model -> default.
+                    nxt = self.cfg.task_model if model != self.cfg.task_model else self.cfg.model
+                    log.warning("Model %s rejected request (%s); falling back to %s", model, e, nxt)
+                    model = self.active_model = nxt
                     continue
                 log.warning("LLM call failed (%s), retrying", e)
                 await asyncio.sleep(5 * (attempt + 1))
