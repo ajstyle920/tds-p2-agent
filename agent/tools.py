@@ -22,11 +22,11 @@ TOOL_SPECS = [
             "required": ["chat"]}}},
     {"type": "function", "function": {
         "name": "send_message",
-        "description": "Send a message from the owner's Telegram account to 'bot' or 'group'. Use reply_to when the bot says 'Reply to this message to submit'. Waits for and returns any reply, so you can verify the result.",
+        "description": "Send ONE plain message from the owner's Telegram account to 'bot' (or 'group' if the current question needs it). Waits for the bot's reply and returns it: read it before sending anything else. Messages are sent as plain messages; reply_to is ignored unless the target message literally says 'Reply to this message'.",
         "parameters": {"type": "object", "properties": {
             "chat": {"type": "string", "enum": ["bot", "group"]},
             "text": {"type": "string"},
-            "reply_to": {"type": "integer", "description": "Message id to reply to (optional)"}},
+            "reply_to": {"type": "integer", "description": "Only if the bot's message says 'Reply to this message'. Otherwise omit."}},
             "required": ["chat", "text"]}}},
     {"type": "function", "function": {
         "name": "click_button",
@@ -76,17 +76,75 @@ TOOL_SPECS = [
 ]
 
 PHONE_RE = re.compile(r"\+?\d[\d \-]{9,}\d")
+BARE_NUMBER = re.compile(r"^[\s\d.,±+\-%/]+$")
+SAFE_BUTTONS = {"games", "back to games", "refresh games"}
 CODE_RE = re.compile(r"(login|sign[- ]?in|verification|telegram)\s*code", re.I)
 
 
 class Guard:
     """Hard limits that hold whatever the model decides."""
 
-    def __init__(self, cfg, state, phone: str = ""):
+    def __init__(self, cfg, state, phone: str = "", scope=None):
         self.cfg = cfg
         self.state = state
         self.phone = re.sub(r"\D", "", phone or "")
         self.sends_this_run = 0
+        self.scope = scope   # agent.scope.Scope for this run; None = no Telegram actions allowed
+
+    def check_scope_send(self, chat: str, text: str, latest_bot_id: int, latest_bot_text: str) -> str | None:
+        """Only messages that belong to the ONE in-scope question of this run may go out."""
+        from .scope import reply_options
+        sc = self.scope
+        t = text.strip()
+        if re.search(r"participation", t, re.I):
+            return "Blocked: Participation Guess questions are the owner's. Never send anything for them."
+        if sc is None or sc.kind != "question":
+            return "Blocked: this run has no in-scope bot question, so it may not message Telegram."
+        if chat == "group" and not sc.allow_group:
+            return "Blocked: the current question doesn't involve the group."
+        if t.startswith("/"):
+            parts = t.split()
+            cmd = parts[0].lower()
+            if cmd == "/games" and len(parts) == 1:
+                return None
+            if t.lower() == "/notifications on":
+                return None
+            if cmd == "/answer":
+                qid = parts[1] if len(parts) > 1 else ""
+                if qid and (qid in sc.text or qid == sc.key):
+                    return None
+                return f"Blocked: '/answer {qid}' isn't the current question ({sc.key})."
+            if cmd == "/test_agent" and sc.practice and len(parts) == 2:
+                return None
+            return f"Blocked: command {cmd} is not allowed in this run."
+        # Plain message: only as the next step of THIS question's flow, and only what the bot asked for.
+        from .scope import PROTECTED_FLOW
+        if latest_bot_id < sc.start_msg_id:
+            return "Blocked: plain messages are only allowed as replies within the current question's flow."
+        if PROTECTED_FLOW.search(latest_bot_text):
+            return "Blocked: the latest bot message belongs to a prediction/Participation Guess flow (owner's)."
+        if not (sc.agent_acted or latest_bot_id == sc.start_msg_id):
+            return "Blocked: the latest bot message isn't a reply to anything the agent sent for this question."
+        opts = reply_options(latest_bot_text)
+        if any(t.lower() == o.lower() for o in opts):
+            return None
+        if BARE_NUMBER.match(t) or t.upper() == "LOCK":
+            return ("Blocked: bare numbers / LOCK are only sent when the bot's latest message explicitly offers "
+                    f"them (offered: {opts or 'nothing'}).")
+        if re.search(r"\breply with\b|\bsend (?:me |us )?(?:the|your)\b", latest_bot_text, re.I):
+            return None
+        return "Blocked: the bot's latest message doesn't ask for a plain reply."
+
+    def check_click(self, button_text: str) -> str | None:
+        b = button_text.strip().lower()
+        if "participation" in b:
+            return "Blocked: never press Participation Guess buttons."
+        if b in SAFE_BUTTONS:
+            return None
+        sc = self.scope
+        if sc is not None and sc.kind == "question" and sc.title and sc.title.lower() in b:
+            return None
+        return f"Blocked: '{button_text}' isn't a button for the current question."
 
     def check_outgoing(self, chat: str, text: str) -> str | None:
         if not text.strip():
@@ -172,6 +230,8 @@ class Tools:
         self.notes_path = notes_path
         self.finished: str | None = None
         self.actions: list[str] = []
+        self.turn_sends = 0          # reset by the brain on every model turn
+        self.blocked_by_owner = False
 
     async def dispatch(self, name: str, args: dict) -> str:
         fn = getattr(self, "t_" + name, None)
@@ -191,17 +251,50 @@ class Tools:
         problem = self.guard.check_outgoing(chat, text)
         if problem:
             return problem
+        if self.turn_sends >= 1:
+            return "Not sent: send one message at a time, then read the bot's reply before the next one."
+        if await self.tg.owner_active():
+            self.blocked_by_owner = True
+            return "Not sent: the owner messaged the bot in the last 30 minutes, so I stay quiet. Finish now."
+        latest_id, latest_text = await self.tg.latest_incoming(chat)
+        problem = self.guard.check_scope_send(chat, text, latest_id, latest_text)
+        if problem:
+            return problem
+        note = ""
+        if reply_to:
+            target = await self.tg.message_text(chat, int(reply_to))
+            if "reply to this message" not in target.lower():
+                reply_to, note = None, " (sent as a plain message; that bot message doesn't ask for a reply)"
+        self.turn_sends += 1
         before = await self.tg.latest_id(chat)
         sent_id = await self.tg.send(chat, text, int(reply_to) if reply_to else None)
         self.guard.record_send(chat)
+        if self.guard.scope is not None:
+            self.guard.scope.agent_acted = True
         self.actions.append(f"→ {chat}: {text[:200]}")
         wait = 25 if chat == "bot" else 8
         reply = await self.tg.wait_new(chat, max(before, sent_id), timeout=wait)
-        return f"Sent as #{sent_id}.\nReplies:\n{reply}"
+        self._learn(reply)
+        return f"Sent as #{sent_id}{note}.\nBot replied:\n{reply}\nRead this reply before deciding the next step."
 
     async def t_click_button(self, chat, message_id, button_text):
+        problem = self.guard.check_click(button_text)
+        if problem:
+            return problem
+        if await self.tg.owner_active():
+            self.blocked_by_owner = True
+            return "Not pressed: the owner messaged the bot in the last 30 minutes, so I stay quiet. Finish now."
         self.actions.append(f"clicked [{button_text}] in {chat}")
-        return await self.tg.click(chat, int(message_id), button_text)
+        out = await self.tg.click(chat, int(message_id), button_text)
+        self._learn(out)
+        return out
+
+    def _learn(self, text: str):
+        """Bot text seen inside this question's own flow (e.g. after 'Open <title>') becomes part of the
+        question, so its /answer id is allowed."""
+        sc = self.guard.scope
+        if sc is not None and text and not re.search(r"participation", text, re.I):
+            sc.text = (sc.text + "\n" + text)[-20000:]
 
     async def t_download_attachment(self, chat, message_id):
         return await self.tg.download(chat, int(message_id), self.cfg.work_dir / "downloads")

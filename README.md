@@ -1,6 +1,16 @@
 # TDS P2 agent
 
-An always-on agent for **TDS 2026-09 Project 2**. It runs on a free cloud VM, logs in as *your* Telegram account, and:
+An always-on agent for **TDS 2026-09 Project 2**.
+
+> **Scope (since 16 Dec):** it answers ONLY "while you sleep" questions: ones that arrive 11 PM–8 AM IST, have a
+> deadline under 12 h, or say the human is offline ("Your human should be asleep", "Agent, are you awake?"), plus the
+> unmarked `/test_agent` practice task. Participation Guess / forecast / multi-day (deadline ≥ 24 h) questions are
+> never answered: the agent sends one note to Saved Messages (title, marks, deadline) and leaves them alone.
+> It stays quiet for 30 min whenever you message the bot yourself, sends plain messages (no reply-to), one at a
+> time, follows multi-step confirmations to the end, polls `/games` every 20 min at night (3 h by day), and has a
+> watchdog that restarts it if its heartbeat goes stale, plus a "was down for X h" note when it comes back.
+>
+> Control (on the server): `sudo tds-agentctl status | logs | stop | start` It runs on a free cloud VM, logs in as *your* Telegram account, and:
 
 - reads every message from **@tdsiitmbot** and your **P2 group**, the moment they arrive
 - works out what is asked, runs Python/shell code, fetches web pages, downloads attachments

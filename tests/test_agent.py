@@ -25,7 +25,19 @@ class FakeTG:
         self.sent = []
         self.notified = []
         self.last_seen = {"bot": 0, "group": 0}
-        self.bot_msgs = ["#10 TDS IITM: Participation Guess 3. Send /answer participation-3 ANSWER"]
+        self.bot_msgs = ["#10 TDS IITM: Agent, are you awake? (0 marks) Send /answer awake-abc123 HASH"]
+        self.active = False
+        self.latest = (10, "Agent, are you awake? (0 marks)\nYour human should be asleep. Send /answer awake-abc123 HASH")
+        self.texts = {}
+
+    async def owner_active(self, minutes=30):
+        return self.active
+
+    async def latest_incoming(self, chat="bot"):
+        return self.latest
+
+    async def message_text(self, chat, message_id):
+        return self.texts.get(message_id, "")
 
     async def read(self, chat, limit=20):
         return "\n".join(self.bot_msgs) if chat == "bot" else "#5 Ayaz: hi"
@@ -39,7 +51,7 @@ class FakeTG:
 
     async def wait_new(self, chat, after_id, timeout=20, settle=3):
         if chat == "bot":
-            return "#200 TDS IITM: Guess recorded: 700."
+            return "#200 TDS IITM: Correct. Your human can keep sleeping."
         return "(no reply yet)"
 
     async def click(self, chat, message_id, button_text):
@@ -77,20 +89,22 @@ def test_full_run_computes_submits_and_verifies(tmp_path):
     state = {}
     llm = ScriptedLLM([
         [tool_call("run_python", {"code": "print(350*2)"}, 1)],
-        [tool_call("send_message", {"chat": "bot", "text": "/answer participation-3 700"}, 2)],
+        [tool_call("send_message", {"chat": "bot", "text": "/answer awake-abc123 700"}, 2)],
         [tool_call("save_note", {"note": "participation-3 answered 700"}, 3),
-         tool_call("finish", {"summary": "Answered participation-3 with 700."}, 4)],
+         tool_call("finish", {"summary": "Answered awake with 700."}, 4)],
     ])
     brain = Brain(cfg, tg, llm, lambda: Guard(cfg, state, "+91 98765 43210"), "Altaf")
     cfg.data_dir.mkdir(parents=True)
-    result = asyncio.run(brain.run("test"))
-    assert result["summary"] == "Answered participation-3 with 700."
-    assert tg.sent == [("bot", "/answer participation-3 700", None)]
+    from agent.scope import Scope
+    sc = Scope(kind="question", key="awake-abc123", title="Agent, are you awake?", text=tg.latest[1], start_msg_id=10)
+    result = asyncio.run(brain.run("test", scope=sc))
+    assert result["summary"] == "Answered awake with 700."
+    assert tg.sent == [("bot", "/answer awake-abc123 700", None)]
     # python ran and its output was fed back to the model
     tool_msgs = [m for m in llm.seen[1] if m["role"] == "tool"]
     assert "700" in tool_msgs[0]["content"] and "exit code 0" in tool_msgs[0]["content"]
     # the bot's confirmation was fed back for verification
-    assert "Guess recorded" in [m for m in llm.seen[2] if m["role"] == "tool"][-1]["content"]
+    assert "Correct" in [m for m in llm.seen[2] if m["role"] == "tool"][-1]["content"]
     assert "participation-3 answered 700" in cfg.notes_path.read_text()
     # notes are shown on the next run's system prompt
     llm2 = ScriptedLLM([[tool_call("finish", {"summary": "nothing"})]])

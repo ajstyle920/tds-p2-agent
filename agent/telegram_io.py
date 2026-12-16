@@ -9,13 +9,19 @@ IST = ZoneInfo("Asia/Kolkata")
 CHATS = ("bot", "group")
 
 
+USER_ACTIVE_MINUTES = 30
+
+
 class TelegramIO:
-    def __init__(self, client, bot_entity, group_entity, me):
+    def __init__(self, client, bot_entity, group_entity, me, state: dict | None = None):
         self.client = client
         self.entities = {"bot": bot_entity, "group": group_entity}
         self.me = me
         self.last_seen = {"bot": 0, "group": 0}
         self._names: dict[int, str] = {}
+        # Ids of messages the AGENT sent, so the owner's own messages can be told apart.
+        self.state = state if state is not None else {}
+        self.state.setdefault("agent_sent_ids", [])
 
     def entity(self, chat: str):
         if chat not in CHATS:
@@ -94,8 +100,37 @@ class TelegramIO:
 
     async def send(self, chat: str, text: str, reply_to: int | None = None) -> int:
         msg = await self.client.send_message(self.entity(chat), text, reply_to=reply_to)
+        ids = self.state["agent_sent_ids"]
+        ids.append(msg.id)
+        del ids[:-300]
         self._seen(chat, [msg])
         return msg.id
+
+    async def owner_active(self, minutes: int = USER_ACTIVE_MINUTES) -> bool:
+        """True if the owner (not the agent) messaged the bot in the last `minutes`.
+        A bare /test_agent from the owner is a request FOR the agent, so it doesn't count."""
+        from datetime import datetime, timedelta, timezone
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        mine = set(self.state.get("agent_sent_ids", []))
+        msgs = await self.client.get_messages(self.entity("bot"), limit=40)
+        for m in msgs:
+            if not m or m.date.replace(tzinfo=timezone.utc) < cutoff:
+                break
+            if m.out and m.id not in mine and (m.message or "").strip().lower() != "/test_agent":
+                return True
+        return False
+
+    async def message_text(self, chat: str, message_id: int) -> str:
+        msg = await self.client.get_messages(self.entity(chat), ids=int(message_id))
+        return (msg.message or "") if msg else ""
+
+    async def latest_incoming(self, chat: str = "bot") -> tuple[int, str]:
+        """Id and text of the newest message NOT sent by us."""
+        msgs = await self.client.get_messages(self.entity(chat), limit=10)
+        for m in msgs:
+            if m and m.sender_id != self.me.id:
+                return m.id, m.message or ""
+        return 0, ""
 
     async def click(self, chat: str, message_id: int, button_text: str) -> str:
         ent = self.entity(chat)
