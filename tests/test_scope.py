@@ -275,3 +275,23 @@ def test_owner_active_detection():
     assert tgio([m(5, True, "/games", 3)], [5]) is False               # that was the agent
     assert tgio([m(5, True, "/test_agent", 3)], []) is False           # owner asking the agent to test
     assert tgio([m(6, False, "bot reply", 1), m(5, True, "LOCK", 45)], []) is False  # older than 30 min
+
+
+ANNOUNCE = "🆕 New question: Commit Count · 1 mark\nDeadline: 20 Dec, 11:59 pm IST\nTap Open to see it."
+
+
+def test_new_question_announcement_format():
+    v = S.classify(ANNOUNCE, at(16, 2))
+    assert S.is_question(ANNOUNCE) and v.title == "Commit Count" and v.marks == "1"
+    assert v.deadline == at(20, 23, 59) and not v.in_scope            # multi-day, even at night
+    short = ANNOUNCE.replace("20 Dec, 11:59 pm", "16 Dec, 4:30 am")
+    assert S.classify(short, at(16, 2)).in_scope                       # 2.5 h window
+    assert S.classify(short.replace("4:30 am", "5:30 pm"), at(16, 14)).in_scope   # daytime, 3.5 h
+
+
+def test_bare_open_button_only_on_own_announcement(tmp_path):
+    sc = S.Scope(kind="question", key="commit-count", title="Commit Count", text=ANNOUNCE, start_msg_id=1200)
+    g = guard(tmp_path, sc)
+    assert g.check_click("Open", 1200) is None
+    assert g.check_click("Open", 1199) is not None        # some other message's Open button
+    assert g.check_click("LOCK", 1200) is not None

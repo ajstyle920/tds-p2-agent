@@ -25,7 +25,8 @@ JUDGMENT = re.compile(r"participation|\bguess\b|forecast|predict", re.I)
 AGENT_TEST = re.compile(r"^\s*Agent test\b", re.I | re.M)
 GAMES_LIST = re.compile(r"Total marks earned:", re.I)
 MONTHS = ("january february march april may june july august september october november december").split()
-MONTH_RE = "|".join(m.capitalize() for m in MONTHS)
+MONTH_RE = "|".join(f"{m[:3].capitalize()}(?:{m[3:]})?" for m in MONTHS)   # "Dec" or "December"
+
 
 
 @dataclass
@@ -68,6 +69,7 @@ def is_night(dt: datetime) -> bool:
 
 def title_and_marks(text: str) -> tuple[str, str]:
     first = next((l.strip() for l in text.strip().splitlines() if l.strip()), "")
+    first = re.sub(r"^[^\w(]*(?:New question:\s*)?", "", first)   # "🆕 New question: X · 1 mark" -> "X · 1 mark"
     m = re.match(r"(.+?)\s*(?:\(|—|-|·)\s*([\d.]+)\s*marks?\)?\s*$", first)
     if m:
         return m.group(1).strip(" —-·"), m.group(2)
@@ -93,7 +95,7 @@ def parse_deadline(text: str, ref: datetime) -> datetime | None:
         rf"(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,?\s+)?(\d{{1,2}})\s+({MONTH_RE})(?:,?\s+(\d{{4}}))?"
         rf"(?:,?\s*(?:at\s+)?(EOD|(\d{{1,2}})(?::(\d{{2}}))?\s*(AM|PM)))?", text, re.I)
     if m:
-        day, mon = int(m.group(1)), MONTHS.index(m.group(2).lower()) + 1
+        day, mon = int(m.group(1)), [x[:3] for x in MONTHS].index(m.group(2).lower()[:3]) + 1
         year = int(m.group(3)) if m.group(3) else ref.year
         if m.group(5):
             hh = int(m.group(5)) % 12 + (12 if m.group(7).upper() == "PM" else 0)

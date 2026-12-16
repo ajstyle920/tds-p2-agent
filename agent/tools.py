@@ -135,13 +135,16 @@ class Guard:
             return None
         return "Blocked: the bot's latest message doesn't ask for a plain reply."
 
-    def check_click(self, button_text: str) -> str | None:
+    def check_click(self, button_text: str, message_id: int | None = None) -> str | None:
         b = button_text.strip().lower()
         if "participation" in b:
             return "Blocked: never press Participation Guess buttons."
         if b in SAFE_BUTTONS:
             return None
         sc = self.scope
+        if (sc is not None and sc.kind == "question" and message_id is not None
+                and int(message_id) == sc.start_msg_id and b not in ("lock", "play")):
+            return None   # e.g. the bare "Open" button on this question's own announcement
         if sc is not None and sc.kind == "question" and sc.title and sc.title.lower() in b:
             return None
         return f"Blocked: '{button_text}' isn't a button for the current question."
@@ -278,7 +281,7 @@ class Tools:
         return f"Sent as #{sent_id}{note}.\nBot replied:\n{reply}\nRead this reply before deciding the next step."
 
     async def t_click_button(self, chat, message_id, button_text):
-        problem = self.guard.check_click(button_text)
+        problem = self.guard.check_click(button_text, message_id)
         if problem:
             return problem
         if await self.tg.owner_active():
