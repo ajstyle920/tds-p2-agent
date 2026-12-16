@@ -93,6 +93,8 @@ class Dispatcher:
     async def handle_incoming(self, batch):
         """batch: list of (chat, message id, text, datetime)."""
         for chat, mid, text, date in batch:
+            if chat == "bot" and mid:
+                self.state["last_bot_id"] = max(self.state.get("last_bot_id", 0), mid)   # for catch-up
             if mid and mid <= self.tg.last_seen.get(chat, 0):
                 continue  # one of our own runs already read it
             when = date or datetime.now(timezone.utc)
@@ -145,3 +147,21 @@ class Dispatcher:
                                               "question, and complete it.")
         self.save()
         log.info("Routine check: %d open item(s) on /games", found)
+
+
+async def catch_up(tg, state, max_age_hours: float = 6) -> list:
+    """Bot messages that arrived while the agent was down (Telegram doesn't redeliver them).
+    Only messages newer than the last one we processed and younger than `max_age_hours`.
+    First run ever: just remember the newest id, replay nothing."""
+    from datetime import timedelta
+    msgs = await tg.client.get_messages(tg.entity("bot"), limit=15)
+    incoming = [m for m in msgs if m and not m.out]
+    if not incoming:
+        return []
+    last = state.get("last_bot_id")
+    if last is None:
+        state["last_bot_id"] = max(m.id for m in incoming)
+        return []
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
+    missed = [m for m in incoming if m.id > last and m.date.replace(tzinfo=timezone.utc) >= cutoff]
+    return [("bot", m.id, m.message or "", m.date) for m in sorted(missed, key=lambda m: m.id)]

@@ -18,7 +18,7 @@ from .brain import Brain
 from . import ga6 as ga6_mod
 from .telegram_io import TelegramIO
 from . import scope as scope_mod
-from .dispatch import Dispatcher
+from .dispatch import Dispatcher, catch_up
 from .tools import Guard
 
 
@@ -310,6 +310,16 @@ async def main():
             "for 30 min whenever you message the bot yourself, and I never touch Participation Guess.")
         state["announced_v2"] = True
         save_state(cfg, state)
+
+    try:
+        missed = await catch_up(tg, state)
+        save_state(cfg, state)
+        if missed:
+            log.info("Catch-up: %d bot message(s) arrived while I was down", len(missed))
+            pending.extend(missed)
+            wake.set()
+    except Exception as e:  # noqa: BLE001
+        log.warning("Catch-up failed: %s", e)
 
     asyncio.create_task(supervise("Telegram", worker))
     asyncio.create_task(supervise("GA6", ga6_loop))

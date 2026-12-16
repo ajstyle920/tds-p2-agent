@@ -131,3 +131,24 @@ def test_messages_our_run_already_read_are_skipped():
     d, runs, _ = make(tg)
     go(d.handle_incoming([("bot", 938, AWAKE, at(15, 2, 55))]))
     assert runs == [] and tg.notes == []
+
+
+def test_catch_up_replays_only_new_recent_bot_messages():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace as NS
+    from agent.dispatch import catch_up
+    now = datetime.now(timezone.utc)
+
+    def m(i, mins, out=False):
+        return NS(id=i, out=out, message=f"msg {i}", date=now - timedelta(minutes=mins))
+
+    class Client:
+        async def get_messages(self, ent, limit=15):
+            return [m(105, 1), m(104, 2, out=True), m(103, 5), m(102, 60 * 8), m(101, 10)]
+
+    tg = NS(client=Client(), entity=lambda c: object())
+    state = {}
+    assert asyncio.run(catch_up(tg, state)) == [] and state["last_bot_id"] == 105   # first run: remember only
+    state["last_bot_id"] = 101
+    got = asyncio.run(catch_up(tg, state))
+    assert [g[1] for g in got] == [103, 105]           # newer than 101, not ours, not older than 6 h
