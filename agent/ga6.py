@@ -195,8 +195,12 @@ class GA6Browser:
         self.loaded_at = time.time()
 
     async def logged_in(self) -> bool:
-        body = await self.page.inner_text("body")
-        return "You are logged in as" in body
+        """GA6 shows 'You are logged in as' only after its own sign-in check runs, so wait for it."""
+        try:
+            await self.page.get_by_text("You are logged in as").first.wait_for(timeout=20000)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def card(self):
         title = self.page.get_by_text(QUESTION_TITLE, exact=False).last
@@ -209,7 +213,9 @@ class GA6Browser:
         """Refresh the question status and report it."""
         await self.ensure()
         if not await self.logged_in():
-            return {"logged_in": False, "open": False, "text": ""}
+            await self.reload()            # one fresh load before concluding the login is gone
+            if not await self.logged_in():
+                return {"logged_in": False, "open": False, "text": ""}
         card = self.card()
         btn = card.get_by_role("button", name="Refresh status")
         if await btn.count():
