@@ -234,6 +234,17 @@ class Handlers:
     async def submit_relay(self, rid: str):
         cur = self.state["relays"][rid]
         trio = "-".join(cur["frags"][str(i)] for i in range(1, cur["n"] + 1))
+        # Teammates whose agent works over DM (Ayaz) get the full answer first, exactly "1st-2nd-3rd".
+        for name in list(getattr(self.tg, "dm_entities", {}) or {}):
+            sent = cur.setdefault("dm_answer_sent", [])
+            if name not in sent:
+                try:
+                    await self.tg.send_dm(name, trio)
+                    sent.append(name)
+                    log.info("Relay %s: sent the full answer to @%s privately", rid, name)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("Relay %s: couldn't DM the answer to @%s: %s", rid, name, e)
+        self.save()
         reply = await self._send_bot(f"/answer {rid} {trio}")
         ok = bool(OK_REPLY.search(reply)) and not BAD_REPLY.search(reply)
         if not ok:   # the bot also accepts it in the group

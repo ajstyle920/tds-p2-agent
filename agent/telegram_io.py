@@ -84,6 +84,14 @@ class TelegramIO:
         msgs = await self.client.get_messages(self.entity(chat), limit=max(1, min(limit, 100)))
         return [(bool(m.out or m.sender_id == self.me.id), m.message or "") for m in msgs if m]
 
+    async def send_dm(self, name: str, text: str) -> int:
+        """Send a message in the private chat with a relay teammate (used only to hand back the Relay answer)."""
+        ent = self.dm_entities.get(name)
+        if ent is None:
+            raise ValueError(f"@{name} is not a relay teammate")
+        msg = await self.client.send_message(ent, text)
+        return msg.id
+
     async def recent_dm(self, name: str, limit: int = 30) -> list[tuple[bool, str, float]]:
         """(sent by me?, text, unix time) of the latest messages in the private chat with a relay teammate."""
         ent = self.dm_entities.get(name)

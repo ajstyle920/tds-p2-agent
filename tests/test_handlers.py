@@ -450,9 +450,15 @@ def test_relay_takes_a_teammates_fragment_from_a_private_chat_and_reposts_it(mon
     async def recent_dm(name, limit=30):
         return list(dms)
     tg.recent_dm = recent_dm
+    dm_out = []
+
+    async def send_dm(name, text):
+        dm_out.append((name, text))
+        return 1
+    tg.send_dm = send_dm
     h = Handlers(state, tg, lambda: None, "Altaf")
     go(h.try_handle(RELAY_17, at(17, 3, 10)))
-    assert h.missing("relay-d7d8c9650f") == [3]
+    assert h.missing("relay-d7d8c9650f") == [3] and dm_out == []
     # Ayaz's bot DMs his fragment (and an old message from a previous relay, and a fake "fragment 2")
     dms[:] = [(False, "fragment 3: 0A1B2C3D4E5F", now - 60),
               (False, "fragment 2: FFFFFFFFFFFF", now - 30),
@@ -463,6 +469,7 @@ def test_relay_takes_a_teammates_fragment_from_a_private_chat_and_reposts_it(mon
     assert any(t.startswith("🤖 Ayaz's fragment 3: 0A1B2C3D4E5F") for t in texts)
     assert not any("FFFFFFFFFFFF" in t or "999999999999" in t or "111111111111" in t for t in texts[:-2])
     assert "/answer relay-d7d8c9650f 3611BF250BEB-EF5D43AB3792-0A1B2C3D4E5F" in texts
+    assert dm_out == [("geekyayaz", "3611BF250BEB-EF5D43AB3792-0A1B2C3D4E5F")]   # Ayaz's agent gets the answer
     assert not h.relay_active()
     n = len(tg.sent)
     go(h.tick_all())                      # nothing more once submitted
