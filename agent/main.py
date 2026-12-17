@@ -228,19 +228,40 @@ async def main():
             try:
                 if not gb.has_login:
                     if throttled("ga6_nologin_notice", 24 * 3600):
-                        await tg.notify_owner("GA6 watcher is waiting for a login. On your Mac run: "
+                        await tg.notify_owner("GA6 watcher has no login saved yet. On your Mac run: "
                                               "cd ~/tds-p2-agent && git pull -q && bash ga6-login.sh")
                     await asyncio.sleep(300)
                     continue
                 async with run_lock:
                     status = await gb.poll()
                 if not status["logged_in"]:
-                    log.warning("GA6: not logged in")
-                    if throttled("ga6_logout_notice", 6 * 3600):
-                        await tg.notify_owner("GA6 login has expired, so I can't watch the chart question. "
-                                              "On your Mac run: cd ~/tds-p2-agent && bash ga6-login.sh")
-                    await asyncio.sleep(600)
+                    # A slow first page load (e.g. right after a restart) looks like "logged out". The saved
+                    # login lasts weeks, so only warn after 30+ minutes of failures with fresh browsers.
+                    state.setdefault("ga6_fail_since", time.time())
+                    state["ga6_fail_count"] = state.get("ga6_fail_count", 0) + 1
+                    save_state(cfg, state)
+                    log.warning("GA6: not logged in (check %d, failing for %.0f min)", state["ga6_fail_count"],
+                                (time.time() - state["ga6_fail_since"]) / 60)
+                    if (state["ga6_fail_count"] >= 4 and time.time() - state["ga6_fail_since"] >= 1800
+                            and throttled("ga6_logout_notice", 6 * 3600)):
+                        state["ga6_logout_notified"] = True
+                        save_state(cfg, state)
+                        await tg.notify_owner(
+                            "⚠️ GA6 has looked logged out for 30+ minutes (4 checks, fresh browser each time), so "
+                            "I can't watch the chart question. On your Mac run: "
+                            "cd ~/tds-p2-agent && git pull -q && bash ga6-login.sh")
+                    async with run_lock:
+                        try:
+                            await gb.start()     # fresh browser for the next check
+                        except Exception as e:  # noqa: BLE001
+                            log.warning("GA6 browser restart failed: %s", e)
+                    await asyncio.sleep(300)
                     continue
+                if state.pop("ga6_fail_since", None) is not None:
+                    state.pop("ga6_fail_count", None)
+                    if state.pop("ga6_logout_notified", None):
+                        await tg.notify_owner("✅ GA6 login works again; ignore my earlier GA6 login warning.")
+                    save_state(cfg, state)
                 if time.time() - state.get("ga6_last_ok", 0) > 3600:
                     log.info("GA6 watcher OK: logged in, chart %s, best score %s",
                              "OPEN" if status["open"] else "closed", status.get("best"))
