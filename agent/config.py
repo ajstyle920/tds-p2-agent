@@ -33,6 +33,8 @@ class Config:
     fallback_model: str = "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-latest"
     # GA6 chart: accuracy matters more than speed (the chart stays open for hours) -> strongest first
     ga6_fallback_model: str = "gemini-3.5-flash,gemini-flash-latest,gemini-3.5-flash-lite"
+    # Teammates (Telegram usernames) whose private messages are read ONLY for Agent Relay fragments
+    relay_dm_from: str = ""
 
     @property
     def session_path(self) -> Path:
@@ -73,6 +75,7 @@ def load(require_llm: bool = True) -> Config:
         fallback_model=os.environ.get("FALLBACK_MODEL", "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-latest"),
         ga6_fallback_model=os.environ.get("GA6_FALLBACK_MODEL",
                                           "gemini-3.5-flash,gemini-flash-latest,gemini-3.5-flash-lite"),
+        relay_dm_from=os.environ.get("RELAY_DM_FROM", ""),
         bot_username=os.environ.get("BOT_USERNAME", "tdsiitmbot").lstrip("@"),
         group=group,
         data_dir=data_dir,

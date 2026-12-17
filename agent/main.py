@@ -130,6 +130,21 @@ async def main():
         save_state(cfg, state)
         return True
 
+    for uname in [u.strip().lstrip("@") for u in cfg.relay_dm_from.split(",") if u.strip()]:
+        try:
+            ent = await client.get_entity(uname)
+            tg.dm_entities[uname] = ent
+            tg.dm_names[uname] = getattr(ent, "first_name", None) or uname
+        except Exception as e:  # noqa: BLE001
+            log.warning("Relay DM teammate @%s not found: %s", uname, e)
+    if tg.dm_entities:
+        log.info("Relay fragments also accepted privately from: %s", ", ".join(tg.dm_entities))
+
+        @client.on(events.NewMessage(chats=list(tg.dm_entities.values()), incoming=True))
+        async def on_dm(ev):
+            if handlers.relay_active():
+                wake.set()   # the next relay tick reads the fragment (that chat is read for nothing else)
+
     @client.on(events.NewMessage(chats=[bot] + ([group] if group else [])))
     async def on_message(ev):
         if ev.out:

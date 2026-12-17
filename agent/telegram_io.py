@@ -16,6 +16,10 @@ class TelegramIO:
     def __init__(self, client, bot_entity, group_entity, me, state: dict | None = None):
         self.client = client
         self.entities = {"bot": bot_entity, "group": group_entity}
+        # Teammates whose PRIVATE messages are read for Agent Relay fragments only (RELAY_DM_FROM).
+        # Deliberately not in CHATS: the LLM tools can never read or write these chats.
+        self.dm_entities: dict = {}
+        self.dm_names: dict = {}
         self.me = me
         self.last_seen = {"bot": 0, "group": 0}
         self._names: dict[int, str] = {}
@@ -79,6 +83,15 @@ class TelegramIO:
         """(sent by me?, text) for the latest `limit` messages, newest first. Doesn't mark them seen."""
         msgs = await self.client.get_messages(self.entity(chat), limit=max(1, min(limit, 100)))
         return [(bool(m.out or m.sender_id == self.me.id), m.message or "") for m in msgs if m]
+
+    async def recent_dm(self, name: str, limit: int = 30) -> list[tuple[bool, str, float]]:
+        """(sent by me?, text, unix time) of the latest messages in the private chat with a relay teammate."""
+        ent = self.dm_entities.get(name)
+        if ent is None:
+            return []
+        msgs = await self.client.get_messages(ent, limit=max(1, min(limit, 100)))
+        return [(bool(m.out or m.sender_id == self.me.id), m.message or "", m.date.timestamp() if m.date else 0.0)
+                for m in msgs if m]
 
     async def latest_id(self, chat: str) -> int:
         msgs = await self.client.get_messages(self.entity(chat), limit=1)

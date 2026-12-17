@@ -437,3 +437,41 @@ def test_ga6_runs_use_their_own_strongest_first_model_list():
                       fallback_models=cfg.ga6_fallback_model.split(","), fallback_client=FB("ga6")))
     asyncio.run(b.run("t", "x", provider="fallback", include_telegram=False))
     assert seen == [("ga6", "gemini-3.5-flash"), ("p2", "gemini-3.5-flash-lite")]
+
+
+def test_relay_takes_a_teammates_fragment_from_a_private_chat_and_reposts_it(monkeypatch):
+    now = at(17, 3, 10).timestamp()
+    monkeypatch.setattr(time, "time", lambda: now)
+    tg, state = FakeTG(group_msgs=[(False, TEAMMATE_1)]), {}
+    tg.dm_entities = {"geekyayaz": object()}
+    tg.dm_names = {"geekyayaz": "Ayaz"}
+    dms = []
+
+    async def recent_dm(name, limit=30):
+        return list(dms)
+    tg.recent_dm = recent_dm
+    h = Handlers(state, tg, lambda: None, "Altaf")
+    go(h.try_handle(RELAY_17, at(17, 3, 10)))
+    assert h.missing("relay-d7d8c9650f") == [3]
+    # Ayaz's bot DMs his fragment (and an old message from a previous relay, and a fake "fragment 2")
+    dms[:] = [(False, "fragment 3: 0A1B2C3D4E5F", now - 60),
+              (False, "fragment 2: FFFFFFFFFFFF", now - 30),
+              (False, "fragment 3: 999999999999", now - 5 * 3600),
+              (True, "fragment 3: 111111111111", now - 10)]
+    go(h.tick_all())
+    texts = [t for _, t in tg.sent]
+    assert any(t.startswith("🤖 Ayaz's fragment 3: 0A1B2C3D4E5F") for t in texts)
+    assert not any("FFFFFFFFFFFF" in t or "999999999999" in t or "111111111111" in t for t in texts[:-2])
+    assert "/answer relay-d7d8c9650f 3611BF250BEB-EF5D43AB3792-0A1B2C3D4E5F" in texts
+    assert not h.relay_active()
+    n = len(tg.sent)
+    go(h.tick_all())                      # nothing more once submitted
+    assert len(tg.sent) == n
+
+
+def test_fake_telegram_without_dm_support_still_works(monkeypatch):
+    now = at(17, 3, 10).timestamp()
+    monkeypatch.setattr(time, "time", lambda: now)
+    tg = FakeTG(group_msgs=[])
+    h = Handlers({}, tg, lambda: None, "Altaf")
+    assert go(h.try_handle(RELAY_17, at(17, 3, 10)))

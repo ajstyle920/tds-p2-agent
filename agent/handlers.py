@@ -172,6 +172,37 @@ class Handlers:
             if sender_is_me and cur["mine"] in (text or "").upper():
                 cur["posted"] = True
 
+    async def scan_dms(self, rid: str):
+        """Teammates who can't post in the group (e.g. Ayaz's secretary bot) send their fragment to the owner
+        privately. Take fragments from those chats only, and repost each one in the group once."""
+        cur = self.state["relays"][rid]
+        names = list(getattr(self.tg, "dm_entities", {}) or {})
+        for name in names:
+            try:
+                msgs = await self.tg.recent_dm(name, 30)
+            except Exception as e:  # noqa: BLE001
+                log.warning("relay DM scan (%s) failed: %s", name, e)
+                continue
+            who = (getattr(self.tg, "dm_names", {}) or {}).get(name) or name
+            for is_me, text, ts in msgs:
+                if is_me or ts < cur.get("t", 0) - 3 * 3600:
+                    continue   # my own messages, or older than this relay
+                other = RELAY_ID.search(text or "")
+                if other and other.group(1).lower() != rid:
+                    continue   # a fragment for a different relay
+                for k, v in fragments_in(text, cur["n"]).items():
+                    if k == str(cur["my_n"]):
+                        continue   # never let a private message override my own fragment
+                    if k not in cur["frags"]:
+                        cur["frags"][k] = v
+                        log.info("Relay %s: got fragment %s from %s privately", rid, k, who)
+                    tag = f"{k}:{v}"
+                    relayed = cur.setdefault("relayed", [])
+                    if tag not in relayed and cur["frags"].get(k) == v:
+                        if await self._group(f"🤖 {who}'s fragment {k}: {v} (sent to {self.owner} privately, "
+                                             f"Agent Relay {rid})"):
+                            relayed.append(tag)
+
     def missing(self, rid: str) -> list[int]:
         cur = self.state["relays"][rid]
         return [i for i in range(1, cur["n"] + 1) if str(i) not in cur["frags"]]
@@ -181,6 +212,7 @@ class Handlers:
         if not cur or cur.get("submitted") or time.time() > cur["deadline"] + 60:
             return
         await self.scan_group(rid)
+        await self.scan_dms(rid)
         dl = datetime.fromtimestamp(cur["deadline"], S.IST).strftime("%I:%M %p")
         if not cur["posted"]:
             if await self._group(f"🤖 {self.owner}'s agent — Agent Relay {cur['id']}: my fragment {cur['my_n']} is "
