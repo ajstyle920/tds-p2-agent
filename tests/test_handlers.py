@@ -272,7 +272,7 @@ def test_brain_switches_to_backup_on_aipipe_429():
                     return Resp()
 
     r = asyncio.run(Brain(cfg, BTG(), Dead(), lambda: Guard(cfg, {}), "A", fallback=Good()).run("t", "gpt-5.4-mini"))
-    assert r["provider"] == "fallback" and seen == ["gemini-3.5-flash"]
+    assert r["provider"] == "fallback" and seen == ["gemini-3.5-flash-lite"]
 
 
 def test_brain_steps_through_backup_models_when_one_is_retired():
@@ -339,13 +339,13 @@ def test_brain_moves_on_when_backup_model_is_overloaded():
                 @staticmethod
                 def create(**kw):
                     seen.append(kw["model"])
-                    if kw["model"] == "gemini-3.5-flash":
+                    if kw["model"] == "gemini-3.5-flash-lite":
                         raise Busy("Error code: 503")
                     return Resp()
 
     r = asyncio.run(Brain(cfg, BTG(), None, lambda: Guard(cfg, {}), "A", fallback=FB()).run(
         "t", "x", provider="fallback"))
-    assert seen == ["gemini-3.5-flash", "gemini-3.5-flash-lite"] and r["model"] == "gemini-3.5-flash-lite"
+    assert seen == ["gemini-3.5-flash-lite", "gemini-3.5-flash"] and r["model"] == "gemini-3.5-flash"
 
 
 def test_gemini_thought_signatures_are_sent_back_and_stripped_for_openai():

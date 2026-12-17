@@ -98,7 +98,7 @@ async def main():
     state = load_state(cfg)
     tg = TelegramIO(client, bot, group, me, state)
     llm = OpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key)
-    fallback = (OpenAI(base_url=cfg.fallback_base_url, api_key=cfg.fallback_api_key, max_retries=1, timeout=45)
+    fallback = (OpenAI(base_url=cfg.fallback_base_url, api_key=cfg.fallback_api_key, max_retries=0, timeout=40)
                 if cfg.fallback_api_key else None)
     budget = Budget(cfg)
     owner = me.first_name or "the student"

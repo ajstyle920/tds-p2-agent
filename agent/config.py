@@ -30,7 +30,7 @@ class Config:
     group_sends_per_hour: int
     fallback_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     fallback_api_key: str = ""
-    fallback_model: str = "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-flash-latest"
+    fallback_model: str = "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-latest"
 
     @property
     def session_path(self) -> Path:
@@ -68,7 +68,7 @@ def load(require_llm: bool = True) -> Config:
                                          "https://generativelanguage.googleapis.com/v1beta/openai/"),
         fallback_api_key=os.environ.get("FALLBACK_API_KEY", "").strip(),
         # comma-separated: the first one that works is used
-        fallback_model=os.environ.get("FALLBACK_MODEL", "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-flash-latest"),
+        fallback_model=os.environ.get("FALLBACK_MODEL", "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-latest"),
         bot_username=os.environ.get("BOT_USERNAME", "tdsiitmbot").lstrip("@"),
         group=group,
         data_dir=data_dir,
