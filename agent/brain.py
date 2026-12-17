@@ -146,7 +146,8 @@ class Brain:
 
     async def run(self, trigger: str, model: str | None = None, extra=None,
                   include_telegram: bool = True, scope=None, provider: str = "aipipe",
-                  fallback_models: list[str] | None = None, fallback_client=None) -> dict:
+                  fallback_models: list[str] | None = None, fallback_client=None,
+                  max_steps: int | None = None) -> dict:
         """extra: optional object with .specs, .names, .prompt, async .dispatch() and .actions
         (e.g. GA6Tools). A tool may return {"text": ..., "image_b64": ...} to show the model an image."""
         model = model or self.cfg.model
@@ -173,7 +174,8 @@ class Brain:
             {"role": "system", "content": system},
             {"role": "user", "content": "\n".join(context)},
         ]
-        for step in range(self.cfg.max_steps):
+        steps_cap = max_steps or self.cfg.max_steps
+        for step in range(steps_cap):
             resp = await self._complete(messages, specs)
             msg = resp.choices[0].message
             entry = {"role": "assistant", "content": msg.content or ""}
@@ -213,7 +215,7 @@ class Brain:
                 tools.finished = tools.finished or "Stopped: the owner is active in the bot chat."
                 break
         else:
-            tools.finished = f"Stopped after {self.cfg.max_steps} steps without finishing."
+            tools.finished = f"Stopped after {steps_cap} steps without finishing."
         actions = tools.actions + (list(getattr(extra, "actions", [])) if extra else [])
         return {"summary": tools.finished, "actions": actions, "steps": step + 1, "model": self.active_model,
                 "provider": self.provider,

@@ -204,3 +204,58 @@ def test_brain_passes_images_after_tool_results(env):
     assert "GA6 context" in msgs[0]["content"] and "Recent @" not in msgs[1]["content"]
     assert r["actions"] == ["GA6 answered: x"]
     assert any(s["function"]["name"] == "github_publish" for s in llm.kwargs["tools"])
+
+
+SUBMIT_PAGE = """<!doctype html><html><body>
+<p>You are logged in as test@ds.study.iitm.ac.in.</p>
+<div class=card><h3>The chart without a CSV (1 mark)</h3>
+  <div id=status>Open now. Deadline: 18/12/2026, 4:43:00 am IST. Best score: 0</div>
+  <div id=sub>No reports graded yet. No submissions recorded.</div>
+  <label>GitHub report permalink</label>
+  <input id=link type=url placeholder="https://github.com/user/repo/blob/COMMIT/report.json">
+  <button id=submit>Submit and grade</button><div id=res></div>
+  <button id=check>Check</button></div>
+<script>
+  window.clicked = [];
+  document.getElementById('check').onclick = () => { window.clicked.push('check'); };
+  document.getElementById('submit').onclick = () => {
+    window.clicked.push('submit');
+    const v = document.getElementById('link').value;
+    setTimeout(() => { document.getElementById('res').textContent =
+      /blob\\/[0-9a-f]{40}\\/report\\.json$/.test(v) ? '12/12 exact values. Best mark: 1. Saved automatically.'
+                                                 : 'Invalid link: use the full commit ID.'; }, 3000);
+  };
+</script></body></html>"""
+
+
+def test_chart_report_is_submitted_with_submit_and_grade_not_check(env, tmp_path, monkeypatch):
+    """17-18 Dec: the agent pressed the generic 'Check' (which doesn't submit) and ran out of steps."""
+    ga6, cfg, _ = env
+    page = tmp_path / "submit.html"
+    page.write_text(SUBMIT_PAGE)
+    monkeypatch.setattr(ga6, "GA6_URL", page.as_uri())
+    sha = "e54626da5da93d5cd2af63a1906791dfb4ea9d22"
+
+    async def go():
+        gb = ga6.GA6Browser(cfg)
+        await gb.start()
+        try:
+            tools = ga6.GA6Tools(gb, ga6.Publisher(cfg), "Altaf")
+
+            async def fake_publish(files, message="x"):
+                return (f"Pushed.\ncommit: {sha}\nreport.json:\n  permalink (full commit ID; submit THIS ...): "
+                        f"https://github.com/ajstyle920/tds-ga6-chart/blob/{sha}/report.json\n")
+
+            async def fake_wait(url, contains=None, timeout=240):
+                assert url == f"https://raw.githubusercontent.com/ajstyle920/tds-ga6-chart/{sha}/report.json"
+                return "Live"
+            tools.pub.publish = fake_publish
+            type(tools.pub).available = property(lambda self: True)
+            tools.t_github_wait = fake_wait
+            out = await tools.dispatch("github_publish", {"files": [{"path": "report.json", "content": "{}"}]})
+            assert "AUTO-SUBMITTED" in out and "12/12 exact values" in out, out
+            assert await gb.page.evaluate("window.clicked") == ["submit"]
+            assert tools.submitted.endswith(f"/blob/{sha}/report.json")
+        finally:
+            await gb.stop()
+    run(go())

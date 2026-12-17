@@ -270,13 +270,13 @@ async def main():
                 if status["open"] and (status.get("best") or 0) < 1:
                     key = hashlib.sha1(status["text"][:400].encode()).hexdigest()[:10]
                     attempts[key] = attempts.get(key, 0) + 1
-                    if attempts[key] <= 2:
+                    if attempts[key] <= 4:
                         if attempts[key] == 1:
                             await tg.notify_owner("GA6 chart question is OPEN. Working on it now.")
                         trigger = (f"GA6 question '{ga6_mod.QUESTION_TITLE}' is OPEN now (attempt {attempts[key]}). "
                                    f"It closes soon, so work fast. Current card text:\n{status['text'][:3000]}")
                         extra = ga6_mod.GA6Tools(gb, pub, owner)
-                        await run(trigger, cfg.task_model, extra=extra, include_telegram=False,
+                        await run(trigger, cfg.task_model, extra=extra, include_telegram=False, max_steps=60,
                                   scope=scope_mod.Scope(kind="ga6", key="ga6", title=ga6_mod.QUESTION_TITLE))
                         await asyncio.sleep(30)
                         continue
