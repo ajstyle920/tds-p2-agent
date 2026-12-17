@@ -4,6 +4,7 @@ In-scope question  -> run the brain on it (one question per run) and make sure i
 Out-of-scope       -> one note in Saved Messages (title, marks, deadline); nothing sent, nothing pressed.
 Owner active       -> stay quiet (the owner messaged the bot in the last 30 minutes).
 """
+import hashlib
 import logging
 import re
 import time
@@ -153,29 +154,34 @@ class Dispatcher:
             return
         mid, games = await self.fetch_games()
         first_seen = self.state.setdefault("first_seen", {})
+        tries = self.state.setdefault("open_attempts", {})
+        handled = self.state.setdefault("handled", {})
         found = 0
         for it in S.games_items(games):
             status = it["status"]
             if re.match(r"(Completed|Graded|Closed|Submissions are closed)", status, re.I):
                 continue
             found += 1
-            seen = first_seen.setdefault(it["title"], time.time())
+            # Track each APPEARANCE of a question, not its title: "Agent, are you awake?" and "Agent Relay"
+            # come back night after night under the same title, and an old "done" must not hide a new one.
+            occ_base = f"{it['title']}|{hashlib.sha1(status.encode()).hexdigest()[:8]}"
+            seen = first_seen.setdefault(occ_base, time.time())
             opened = datetime.fromtimestamp(seen, timezone.utc)
             text = f"{it['title']} · {it['marks']} mark\n{status}"
             v = S.classify(text, opened)
+            occ = f"{v.key}:{hashlib.sha1(status.encode()).hexdigest()[:8]}:{datetime.now(S.IST):%Y-%m-%d}"
             relay_like = bool(re.search(r"relay", it["title"], re.I))
             if re.match(r"Attempted", status, re.I) and not (v.in_scope or relay_like):
                 continue   # e.g. Participation Guess the owner already answered
-            if self.state.get("handled", {}).get(v.key, {}).get("status") == "done":
+            if handled.get(occ, {}).get("status") == "done":
                 continue
-            tries = self.state.setdefault("open_attempts", {})
-            if (v.in_scope or relay_like) and tries.get(v.key, 0) >= 3:
-                continue   # tried 3 times already; the owner and the group have been told
+            if (v.in_scope or relay_like) and tries.get(occ, 0) >= 3:
+                continue   # tried 3 times today already; the owner and the group have been told
             if not (v.in_scope or relay_like):
                 await self.notify_out_of_scope(v)
                 continue
             # Open it in code and see whether a code handler knows this task type.
-            tries[v.key] = tries.get(v.key, 0) + 1
+            tries[occ] = tries.get(occ, 0) + 1
             body = await self.open_item(mid, it["title"])
             if body and self.handlers is not None:
                 when = datetime.now(timezone.utc)
@@ -185,10 +191,14 @@ class Dispatcher:
                         continue
             if relay_like and not v.in_scope:
                 continue
-            sc = S.Scope(kind="question", key=v.key, title=it["title"], text=(body or text), start_msg_id=mid)
+            sc = S.Scope(kind="question", key=occ, title=it["title"], text=(body or text), start_msg_id=mid)
             await self.handle_in_scope(v, sc, f"/games (message #{mid}) lists '{it['title']}' as: {status}. "
                                               f"I already pressed 'Open {it['title']}'; the bot showed:\n{(body or '')[:3000]}\n"
                                               "Read the question and complete it.")
+        # forget appearances older than 3 days
+        cutoff = time.time() - 3 * 86400
+        for k in [k for k, t in first_seen.items() if t < cutoff]:
+            first_seen.pop(k, None)
         self.save()
         log.info("Routine check: %d open item(s) on /games", found)
 

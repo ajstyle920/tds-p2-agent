@@ -152,3 +152,17 @@ def test_catch_up_replays_only_new_recent_bot_messages():
     state["last_bot_id"] = 101
     got = asyncio.run(catch_up(tg, state))
     assert [g[1] for g in got] == [103, 105]           # newer than 101, not ours, not older than 6 h
+
+
+def test_a_question_that_comes_back_under_the_same_title_is_not_skipped(monkeypatch):
+    """18 Dec: state held 'agent-relay'/'agent-are-you-awake' as done (by title) and 3 tries per title
+    forever, so the next Relay or awake check listed in /games would have been skipped."""
+    games = GAMES.replace("Agent, are you awake? · 0 marks\nCompleted · 0 marks",
+                          "Agent, are you awake? · 0 marks\nNot attempted · Deadline: 19 Dec, 05:56 am IST")
+    tg = TG(latest=[(901, "Correct. completed")])
+    d, runs, state = make(tg, games=(900, games))
+    state["handled"] = {"agent-are-you-awake": {"status": "done", "t": 0}, "agent-relay": {"status": "done", "t": 0}}
+    state["open_attempts"] = {"agent-are-you-awake": 3, "agent-relay": 3}
+    monkeypatch.setattr("agent.dispatch.time.time", lambda: at(19, 3).timestamp())
+    go(d.routine_check())
+    assert "Agent, are you awake?" in [r["scope"].title for r in runs]

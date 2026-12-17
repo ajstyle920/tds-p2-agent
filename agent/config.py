@@ -81,7 +81,7 @@ def load(require_llm: bool = True) -> Config:
         data_dir=data_dir,
         work_dir=Path(os.environ.get("WORK_DIR", "/work")),
         games_check_hours=float(os.environ.get("GAMES_CHECK_HOURS", "3")),
-        max_steps=int(os.environ.get("MAX_STEPS", "30")),
+        max_steps=int(os.environ.get("MAX_STEPS", "50")),
         max_sends_per_run=int(os.environ.get("MAX_SENDS_PER_RUN", "12")),
         group_sends_per_hour=int(os.environ.get("GROUP_SENDS_PER_HOUR", "8")),
     )
