@@ -58,6 +58,8 @@ class Brain:
         return text[-6000:] if len(text) > 6000 else text
 
     def _fallback_models(self) -> list[str]:
+        if getattr(self, "_models_override", None):
+            return list(self._models_override)
         return [m.strip() for m in self.cfg.fallback_model.split(",") if m.strip()]
 
     def _next_fallback_model(self, current: str) -> str | None:
@@ -98,7 +100,8 @@ class Brain:
         last = None
         for attempt in range(6):
             model = self.active_model
-            client = self.fallback if self.provider == "fallback" else self.llm
+            client = ((getattr(self, "_fb_override", None) or self.fallback) if self.provider == "fallback"
+                      else self.llm)
             kw = dict(model=model, messages=self._for_provider(messages), tools=specs, tool_choice="auto")
             if self.provider == "aipipe" and not getattr(self, "_no_parallel_flag", False):
                 kw["parallel_tool_calls"] = False   # one tool call per turn (tools also enforce one send)
@@ -142,11 +145,14 @@ class Brain:
         raise RuntimeError(f"LLM unavailable: {last}")
 
     async def run(self, trigger: str, model: str | None = None, extra=None,
-                  include_telegram: bool = True, scope=None, provider: str = "aipipe") -> dict:
+                  include_telegram: bool = True, scope=None, provider: str = "aipipe",
+                  fallback_models: list[str] | None = None, fallback_client=None) -> dict:
         """extra: optional object with .specs, .names, .prompt, async .dispatch() and .actions
         (e.g. GA6Tools). A tool may return {"text": ..., "image_b64": ...} to show the model an image."""
         model = model or self.cfg.model
         self.active_model = model
+        self._models_override = fallback_models
+        self._fb_override = fallback_client
         self.provider = provider if (provider != "fallback" or self.fallback is not None) else "aipipe"
         if self.provider == "fallback":
             self.active_model = self._fallback_models()[0]

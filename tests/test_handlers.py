@@ -221,7 +221,7 @@ class Cfg:
 def test_budget_keeps_aipipe_for_p2_and_sends_ga6_to_backup():
     b = Budget(Cfg())
     b._left, b._at = 1.5, time.time()
-    assert go(b.pick("ga6")) == ("fallback", "gemini-2.5-flash")
+    assert go(b.pick("ga6")) == ("fallback", "gemini-2.5-flash")  # Cfg has no ga6 list -> fallback list
     assert go(b.pick("p2")) == ("aipipe", "gpt-5.4-mini")
     b.mark_exhausted()
     assert go(b.pick("p2")) == ("fallback", "gemini-2.5-flash")
@@ -400,3 +400,40 @@ def test_gemini_thought_signatures_are_sent_back_and_stripped_for_openai():
     r = asyncio.run(Brain(cfg, BTG(), None, lambda: Guard(cfg, {}), "A", fallback=FB()).run(
         "t", "x", provider="fallback", include_telegram=False))
     assert r["summary"] == "ok"
+
+
+def test_ga6_runs_use_their_own_strongest_first_model_list():
+    from agent.brain import Brain
+    from agent.tools import Guard
+    from tests.test_agent import FakeTG as BTG, make_cfg
+    import tempfile
+    from pathlib import Path
+    cfg = make_cfg(Path(tempfile.mkdtemp()))
+    cfg.fallback_api_key = "k"
+
+    class Msg:
+        content = "done"
+        tool_calls = None
+
+    class Resp:
+        choices = [type("C", (), {"message": Msg()})()]
+
+    seen = []
+
+    class FB:
+        def __init__(self, tag):
+            self.tag = tag
+            outer = self
+
+            class C:
+                @staticmethod
+                def create(**kw):
+                    seen.append((outer.tag, kw["model"]))
+                    return Resp()
+            self.chat = type("Chat", (), {"completions": C})()
+
+    b = Brain(cfg, BTG(), None, lambda: Guard(cfg, {}), "A", fallback=FB("p2"))
+    asyncio.run(b.run("t", "x", provider="fallback", include_telegram=False,
+                      fallback_models=cfg.ga6_fallback_model.split(","), fallback_client=FB("ga6")))
+    asyncio.run(b.run("t", "x", provider="fallback", include_telegram=False))
+    assert seen == [("ga6", "gemini-3.5-flash"), ("p2", "gemini-3.5-flash-lite")]

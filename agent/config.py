@@ -31,6 +31,8 @@ class Config:
     fallback_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     fallback_api_key: str = ""
     fallback_model: str = "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-latest"
+    # GA6 chart: accuracy matters more than speed (the chart stays open for hours) -> strongest first
+    ga6_fallback_model: str = "gemini-3.5-flash,gemini-flash-latest,gemini-3.5-flash-lite"
 
     @property
     def session_path(self) -> Path:
@@ -69,6 +71,8 @@ def load(require_llm: bool = True) -> Config:
         fallback_api_key=os.environ.get("FALLBACK_API_KEY", "").strip(),
         # comma-separated: the first one that works is used
         fallback_model=os.environ.get("FALLBACK_MODEL", "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-latest"),
+        ga6_fallback_model=os.environ.get("GA6_FALLBACK_MODEL",
+                                          "gemini-3.5-flash,gemini-flash-latest,gemini-3.5-flash-lite"),
         bot_username=os.environ.get("BOT_USERNAME", "tdsiitmbot").lstrip("@"),
         group=group,
         data_dir=data_dir,

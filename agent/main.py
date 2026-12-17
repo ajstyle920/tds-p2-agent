@@ -100,6 +100,8 @@ async def main():
     llm = OpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key)
     fallback = (OpenAI(base_url=cfg.fallback_base_url, api_key=cfg.fallback_api_key, max_retries=0, timeout=40)
                 if cfg.fallback_api_key else None)
+    ga6_fallback = (OpenAI(base_url=cfg.fallback_base_url, api_key=cfg.fallback_api_key, max_retries=0, timeout=150)
+                    if cfg.fallback_api_key else None)
     budget = Budget(cfg)
     owner = me.first_name or "the student"
     brain = Brain(cfg, tg, llm, lambda: Guard(cfg, state, me.phone or ""), owner, fallback=fallback, budget=budget)
@@ -164,6 +166,9 @@ async def main():
               await tg.notify_owner(f"⚠️ Skipped a {kind.upper()} run: {await budget.status_line()}.")
           return None
       provider, model = choice
+      if kind == "ga6" and ga6_fallback is not None:
+          kw["fallback_models"] = [m.strip() for m in cfg.ga6_fallback_model.split(",") if m.strip()]
+          kw["fallback_client"] = ga6_fallback
       async with run_lock:
         log.info("RUN [%s/%s]: %s", provider, model, trigger[:300])
         quiet_until[0] = float("inf")

@@ -56,7 +56,7 @@ class Budget:
         left = await self.aipipe_left()
         if kind == "ga6":
             if self.has_fallback:
-                return "fallback", self.cfg.fallback_model.split(",")[0].strip()
+                return "fallback", getattr(self.cfg, "ga6_fallback_model", self.cfg.fallback_model).split(",")[0].strip()
             if left is not None and left >= GA6_RESERVE:
                 return "aipipe", self.cfg.task_model
             return None
