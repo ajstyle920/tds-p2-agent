@@ -104,10 +104,12 @@ class Guard:
             return "Blocked: the current question doesn't involve the group."
         if t.startswith("/"):
             parts = t.split()
-            cmd = parts[0].lower()
+            cmd = re.sub(r"@\w+$", "", parts[0].lower())   # /answer@tdsiitmbot -> /answer
             if cmd == "/games" and len(parts) == 1:
                 return None
             if t.lower() == "/notifications on":
+                return None
+            if cmd == "/open" and len(parts) == 2 and (parts[1] in sc.text or parts[1] == sc.key):
                 return None
             if cmd == "/answer":
                 qid = parts[1] if len(parts) > 1 else ""

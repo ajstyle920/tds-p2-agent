@@ -28,6 +28,9 @@ class Config:
     max_steps: int
     max_sends_per_run: int
     group_sends_per_hour: int
+    fallback_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    fallback_api_key: str = ""
+    fallback_model: str = "gemini-2.5-flash"
 
     @property
     def session_path(self) -> Path:
@@ -43,7 +46,7 @@ class Config:
 
     def secrets(self) -> list[str]:
         """Values that must never be sent to any chat."""
-        return [s for s in (self.api_hash, self.llm_api_key) if s and len(s) >= 8]
+        return [s for s in (self.api_hash, self.llm_api_key, self.fallback_api_key) if s and len(s) >= 8]
 
 
 def load(require_llm: bool = True) -> Config:
@@ -59,7 +62,12 @@ def load(require_llm: bool = True) -> Config:
         llm_api_key=_req("AIPIPE_TOKEN") if require_llm else os.environ.get("AIPIPE_TOKEN", ""),
         model=os.environ.get("LLM_MODEL", "gpt-4.1-mini"),
         task_model=os.environ.get("LLM_TASK_MODEL", "gpt-5.4-mini"),
-        ga6_model=os.environ.get("LLM_GA6_MODEL", "gpt-5.5"),
+        ga6_model=os.environ.get("LLM_GA6_MODEL", "gpt-5.4-mini"),
+        # Free backup LLM (OpenAI-compatible), used when AI Pipe's weekly budget is low or exhausted.
+        fallback_base_url=os.environ.get("FALLBACK_BASE_URL",
+                                         "https://generativelanguage.googleapis.com/v1beta/openai/"),
+        fallback_api_key=os.environ.get("FALLBACK_API_KEY", "").strip(),
+        fallback_model=os.environ.get("FALLBACK_MODEL", "gemini-2.5-flash"),
         bot_username=os.environ.get("BOT_USERNAME", "tdsiitmbot").lstrip("@"),
         group=group,
         data_dir=data_dir,

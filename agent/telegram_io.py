@@ -75,6 +75,11 @@ class TelegramIO:
         self._seen(chat, msgs)
         return "\n\n".join([await self.format(m) for m in msgs]) or "(no messages)"
 
+    async def recent(self, chat: str, limit: int = 50) -> list[tuple[bool, str]]:
+        """(sent by me?, text) for the latest `limit` messages, newest first. Doesn't mark them seen."""
+        msgs = await self.client.get_messages(self.entity(chat), limit=max(1, min(limit, 100)))
+        return [(bool(m.out or m.sender_id == self.me.id), m.message or "") for m in msgs if m]
+
     async def latest_id(self, chat: str) -> int:
         msgs = await self.client.get_messages(self.entity(chat), limit=1)
         return msgs[0].id if msgs else 0

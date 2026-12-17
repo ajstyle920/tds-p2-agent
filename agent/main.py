@@ -19,6 +19,8 @@ from . import ga6 as ga6_mod
 from .telegram_io import TelegramIO
 from . import scope as scope_mod
 from .dispatch import Dispatcher, catch_up
+from .budget import Budget
+from .handlers import Handlers
 from .tools import Guard
 
 
@@ -96,8 +98,12 @@ async def main():
     state = load_state(cfg)
     tg = TelegramIO(client, bot, group, me, state)
     llm = OpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key)
+    fallback = (OpenAI(base_url=cfg.fallback_base_url, api_key=cfg.fallback_api_key, max_retries=1)
+                if cfg.fallback_api_key else None)
+    budget = Budget(cfg)
     owner = me.first_name or "the student"
-    brain = Brain(cfg, tg, llm, lambda: Guard(cfg, state, me.phone or ""), owner)
+    brain = Brain(cfg, tg, llm, lambda: Guard(cfg, state, me.phone or ""), owner, fallback=fallback, budget=budget)
+    handlers = Handlers(state, tg, lambda: save_state(cfg, state), owner)
     bot_id = bot.id
 
     pending: list[tuple[str, int, str, object]] = []   # (chat, msg id, text, date)
@@ -105,7 +111,7 @@ async def main():
     run_lock = asyncio.Lock()  # one brain run at a time (Telegram and GA6 share it)
     wake = asyncio.Event()
     hb_path = cfg.data_dir / "heartbeat"
-    night_poll = float(os.environ.get("NIGHT_POLL_MINUTES", "20")) * 60
+    night_poll = float(os.environ.get("NIGHT_POLL_MINUTES", "10")) * 60
     day_poll = cfg.games_check_hours * 3600
 
     def heartbeat():
@@ -128,6 +134,8 @@ async def main():
             return
         chat = "bot" if (ev.chat_id == bot_id or (ev.is_private and ev.sender_id == bot_id)) else "group"
         if chat == "group":
+            if handlers.relay_active():
+                wake.set()   # a teammate may have posted their relay fragment
             flow = state.get("active_flow") or {}
             if not (ev.sender_id == bot_id or (flow.get("allow_group") and time.time() < flow.get("until", 0))):
                 return  # teammates chatting: not our business unless an in-scope question needs the group
@@ -147,15 +155,25 @@ async def main():
                 wake.set()
 
     async def run(trigger: str, model: str, **kw):
+      sc = kw.get("scope")
+      kind = "ga6" if (sc is not None and getattr(sc, "kind", "") == "ga6") else "p2"
+      choice = await budget.pick(kind)
+      if choice is None:
+          log.warning("No LLM budget for a %s run; skipped", kind)
+          if throttled(f"nobudget_notice:{kind}", 6 * 3600):
+              await tg.notify_owner(f"⚠️ Skipped a {kind.upper()} run: {await budget.status_line()}.")
+          return None
+      provider, model = choice
       async with run_lock:
-        log.info("RUN [%s]: %s", model, trigger[:300])
+        log.info("RUN [%s/%s]: %s", provider, model, trigger[:300])
         quiet_until[0] = float("inf")
         try:
-            result = await brain.run(trigger, model, **kw)
+            result = await brain.run(trigger, model, provider=provider, **kw)
         except Exception as e:  # noqa: BLE001
             log.exception("run failed")
             if throttled("last_error_notice", 1800):
-                await tg.notify_owner(f"Run failed: {type(e).__name__}: {e}. I'll retry on the next message or check.")
+                await tg.notify_owner(f"Run failed: {type(e).__name__}: {e}. {await budget.status_line()}. "
+                                      "I'll retry on the next message or check.")
             save_state(cfg, state)
             quiet_until[0] = time.time() + 60
             return None
@@ -174,31 +192,8 @@ async def main():
             mid = await tg.latest_id("bot")
             return mid, text
 
-    dispatcher = Dispatcher(state, tg, run, lambda: save_state(cfg, state), fetch_games, cfg.task_model)
-
-    async def aipipe_remaining() -> float | None:
-        """Dollars left in this week's AI Pipe budget, or None if unknown."""
-        try:
-            async with httpx.AsyncClient(timeout=20) as c:
-                r = await c.get(cfg.llm_base_url.split("/openai")[0] + "/usage",
-                                headers={"Authorization": f"Bearer {cfg.llm_api_key}"})
-            d = r.json()
-            return float(d["limit"]) - float(d["cost"])
-        except Exception as e:  # noqa: BLE001
-            log.warning("Couldn't read AI Pipe usage: %s", e)
-            return None
-
-    async def pick_ga6_model() -> str:
-        """Strongest model the remaining budget comfortably allows."""
-        left = await aipipe_remaining()
-        if left is None or left >= 0.75:
-            model = cfg.ga6_model
-        elif left >= 0.25:
-            model = cfg.task_model
-        else:
-            model = cfg.model
-        log.info("GA6 run will use %s (AI Pipe budget left: %s)", model, left)
-        return model
+    dispatcher = Dispatcher(state, tg, run, lambda: save_state(cfg, state), fetch_games, cfg.task_model,
+                            handlers=handlers, owner=owner)
 
     async def ga6_loop():
         """Watch GA6's anytime question; when it opens, run the brain with GA6 tools."""
@@ -234,14 +229,13 @@ async def main():
                 if status["open"] and (status.get("best") or 0) < 1:
                     key = hashlib.sha1(status["text"][:400].encode()).hexdigest()[:10]
                     attempts[key] = attempts.get(key, 0) + 1
-                    if attempts[key] <= 4:
+                    if attempts[key] <= 2:
                         if attempts[key] == 1:
                             await tg.notify_owner("GA6 chart question is OPEN. Working on it now.")
                         trigger = (f"GA6 question '{ga6_mod.QUESTION_TITLE}' is OPEN now (attempt {attempts[key]}). "
                                    f"It closes soon, so work fast. Current card text:\n{status['text'][:3000]}")
                         extra = ga6_mod.GA6Tools(gb, pub, owner)
-                        model = await pick_ga6_model()
-                        await run(trigger, model, extra=extra, include_telegram=False,
+                        await run(trigger, cfg.task_model, extra=extra, include_telegram=False,
                                   scope=scope_mod.Scope(kind="ga6", key="ga6", title=ga6_mod.QUESTION_TITLE))
                         await asyncio.sleep(30)
                         continue
@@ -256,12 +250,32 @@ async def main():
     def poll_interval() -> float:
         return night_poll if scope_mod.is_night(datetime.now(timezone.utc)) else day_poll
 
+    async def night_report():
+        """Every evening ~10:30 PM IST: prove the night watch works (LLMs reachable, GA6 login) before sleep."""
+        now = datetime.now(scope_mod.IST)
+        if now.hour != 22 or now.minute < 30 or state.get("night_report") == now.strftime("%Y-%m-%d"):
+            return
+        state["night_report"] = now.strftime("%Y-%m-%d")
+        save_state(cfg, state)
+        fb = "no backup key"
+        if fallback is not None:
+            try:
+                r = await asyncio.to_thread(fallback.chat.completions.create, model=cfg.fallback_model,
+                                            messages=[{"role": "user", "content": "Reply with OK"}], max_tokens=5)
+                fb = "backup LLM answered " + repr((r.choices[0].message.content or "").strip()[:10])
+            except Exception as e:  # noqa: BLE001
+                fb = f"backup LLM FAILED: {type(e).__name__}: {str(e)[:120]}"
+        await tg.notify_owner(f"🌙 Night watch on. {await budget.status_line()}; {fb}. Code handlers ready: "
+                              "awake, test_agent, Agent Relay. /games every "
+                              f"{night_poll / 60:.0f} min until 8 AM.")
+
     async def worker():
         while True:
             heartbeat()
             due = state.get("last_games_check", 0) + poll_interval() - time.time()
+            cap = 45 if handlers.relay_active() else 120
             try:
-                await asyncio.wait_for(wake.wait(), timeout=max(5, min(due, 120)))
+                await asyncio.wait_for(wake.wait(), timeout=max(5, min(due, cap)))
                 await asyncio.sleep(3)  # let multi-part bot messages arrive
             except asyncio.TimeoutError:
                 pass
@@ -270,6 +284,14 @@ async def main():
             pending.clear()
             if batch:
                 await dispatcher.handle_incoming(batch)
+            try:
+                await handlers.tick_all()
+            except Exception as e:  # noqa: BLE001
+                log.warning("Relay tick failed: %s", e)
+            try:
+                await night_report()
+            except Exception as e:  # noqa: BLE001
+                log.warning("Night report failed: %s", e)
             if time.time() - state.get("last_games_check", 0) >= poll_interval():
                 try:
                     await dispatcher.routine_check()
@@ -297,12 +319,22 @@ async def main():
     down_for = time.time() - last_alive if last_alive else 0
     heartbeat()
 
-    log.info("Online as %s (id %s). Bot=@%s Group=%s Models: tasks=%s ga6=%s fallback=%s. Scope: odd-hour/short-deadline only",
-             owner, me.id, cfg.bot_username, getattr(group, "title", None), cfg.task_model, cfg.ga6_model, cfg.model)
+    log.info("Online as %s (id %s). Bot=@%s Group=%s Models: tasks=%s backup=%s (%s). Scope: odd-hour/short-deadline only",
+             owner, me.id, cfg.bot_username, getattr(group, "title", None), cfg.task_model, cfg.fallback_model,
+             "key set" if fallback else "NO KEY")
     if down_for > 3600:
         since = datetime.fromtimestamp(last_alive, timezone.utc).astimezone(scope_mod.IST)
         await tg.notify_owner(f"⚠️ I was down for {down_for / 3600:.1f} h (since {since:%a %d %b %I:%M %p IST}). "
                               "Back online now and watching.")
+    if not state.get("announced_v3"):
+        await tg.notify_owner(
+            "Upgraded (v3): awake / test_agent / Agent Relay are now solved in plain code (no LLM needed). Relay: I "
+            "post my fragment in the group right away, collect the others, remind the group, and submit. AI Pipe "
+            "is kept for P2 (GA6 uses the free backup LLM). Failures on marked questions are also posted in the "
+            f"group. Every night at 10:30 PM I'll confirm the night watch works. {await budget.status_line()}.")
+        state["announced_v3"] = True
+        state["announced_v2"] = True
+        save_state(cfg, state)
     if not state.get("announced_v2"):
         await tg.notify_owner(
             "Updated rules: I now ONLY answer odd-hour / short-deadline questions (11 PM–8 AM IST, deadline under "

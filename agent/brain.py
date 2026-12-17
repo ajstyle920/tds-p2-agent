@@ -39,10 +39,13 @@ Your notes from earlier runs:
 
 
 class Brain:
-    def __init__(self, cfg, tg, llm, guard_factory, owner_name: str):
+    def __init__(self, cfg, tg, llm, guard_factory, owner_name: str, fallback=None, budget=None):
         self.cfg = cfg
         self.tg = tg
         self.llm = llm
+        self.fallback = fallback      # OpenAI-compatible client for the free backup LLM (or None)
+        self.budget = budget          # agent.budget.Budget (or None)
+        self.provider = "aipipe"
         self.guard_factory = guard_factory
         self.owner = owner_name
 
@@ -53,39 +56,62 @@ class Brain:
         text = p.read_text()
         return text[-6000:] if len(text) > 6000 else text
 
+    def _switch_to_fallback(self, why) -> bool:
+        if self.fallback is None or self.provider == "fallback":
+            return False
+        log.warning("AI Pipe unusable (%s); switching this run to the backup LLM %s", why, self.cfg.fallback_model)
+        self.provider, self.active_model = "fallback", self.cfg.fallback_model
+        if self.budget is not None:
+            self.budget.mark_exhausted()
+        return True
+
     async def _complete(self, messages, specs=TOOL_SPECS):
-        model = self.active_model
         last = None
-        for attempt in range(4):
+        for attempt in range(6):
+            model = self.active_model
+            client = self.fallback if self.provider == "fallback" else self.llm
             kw = dict(model=model, messages=messages, tools=specs, tool_choice="auto")
-            if not getattr(self, "_no_parallel_flag", False):
+            if self.provider == "aipipe" and not getattr(self, "_no_parallel_flag", False):
                 kw["parallel_tool_calls"] = False   # one tool call per turn (tools also enforce one send)
             if model.startswith("gpt-4"):
                 kw["temperature"] = 0.2
             try:
-                return await asyncio.to_thread(self.llm.chat.completions.create, **kw)
+                return await asyncio.to_thread(client.chat.completions.create, **kw)
             except Exception as e:  # noqa: BLE001
                 last = e
                 status = getattr(e, "status_code", None)
-                if status == 400 and "parallel_tool_calls" in str(e) and not getattr(self, "_no_parallel_flag", False):
+                text = str(e)
+                if status == 400 and "parallel_tool_calls" in text and not getattr(self, "_no_parallel_flag", False):
                     self._no_parallel_flag = True   # provider doesn't know the flag; Tools still allow one send/turn
                     continue
-                if status in (400, 404) and model != self.cfg.model:
-                    # The model rejected the request; step down: GA6 model -> task model -> default.
-                    nxt = self.cfg.task_model if model != self.cfg.task_model else self.cfg.model
-                    log.warning("Model %s rejected request (%s); falling back to %s", model, e, nxt)
-                    model = self.active_model = nxt
+                if self.provider == "aipipe" and (status in (401, 402, 403, 429) or "Usage $" in text):
+                    if self._switch_to_fallback(text[:120]):
+                        continue
+                if (self.provider == "aipipe" and status in (400, 404)
+                        and model not in (self.cfg.model, self.cfg.task_model)):
+                    log.warning("Model %s rejected request (%s); falling back to %s", model, e, self.cfg.task_model)
+                    self.active_model = self.cfg.task_model
+                    continue
+                if (self.provider == "aipipe" and status in (400, 404) and model == self.cfg.task_model
+                        and model != self.cfg.model):
+                    log.warning("Model %s rejected request (%s); falling back to %s", model, e, self.cfg.model)
+                    self.active_model = self.cfg.model
+                    continue
+                if attempt >= 2 and self._switch_to_fallback(text[:120]):
                     continue
                 log.warning("LLM call failed (%s), retrying", e)
-                await asyncio.sleep(5 * (attempt + 1))
+                await asyncio.sleep((20 if status == 429 else 5) * (attempt + 1))
         raise RuntimeError(f"LLM unavailable: {last}")
 
     async def run(self, trigger: str, model: str | None = None, extra=None,
-                  include_telegram: bool = True, scope=None) -> dict:
+                  include_telegram: bool = True, scope=None, provider: str = "aipipe") -> dict:
         """extra: optional object with .specs, .names, .prompt, async .dispatch() and .actions
         (e.g. GA6Tools). A tool may return {"text": ..., "image_b64": ...} to show the model an image."""
         model = model or self.cfg.model
         self.active_model = model
+        self.provider = provider if (provider != "fallback" or self.fallback is not None) else "aipipe"
+        if self.provider == "fallback":
+            self.active_model = self.cfg.fallback_model
         guard = self.guard_factory()
         guard.scope = scope
         tools = Tools(self.cfg, self.tg, guard, self.cfg.notes_path)
@@ -142,4 +168,5 @@ class Brain:
             tools.finished = f"Stopped after {self.cfg.max_steps} steps without finishing."
         actions = tools.actions + (list(getattr(extra, "actions", [])) if extra else [])
         return {"summary": tools.finished, "actions": actions, "steps": step + 1, "model": self.active_model,
+                "provider": self.provider,
                 "owner_active": tools.blocked_by_owner}

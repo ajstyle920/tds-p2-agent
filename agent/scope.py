@@ -68,6 +68,9 @@ def is_night(dt: datetime) -> bool:
 
 
 def title_and_marks(text: str) -> tuple[str, str]:
+    if re.search(r"\brelay-[0-9a-f]{6,}", text, re.I) and re.search(r"fragment", text, re.I):
+        m = re.search(r"Agent Relay[^\n]*?([\d.]+)\s*marks?", text)
+        return "Agent Relay", (m.group(1) if m else "1")
     first = next((l.strip() for l in text.strip().splitlines() if l.strip()), "")
     first = re.sub(r"^[^\w(]*(?:New question:\s*)?", "", first)   # "🆕 New question: X · 1 mark" -> "X · 1 mark"
     m = re.match(r"(.+?)\s*(?:\(|—|-|·)\s*([\d.]+)\s*marks?\)?\s*$", first)
@@ -77,7 +80,8 @@ def title_and_marks(text: str) -> tuple[str, str]:
 
 
 def question_key(text: str, title: str) -> str:
-    m = re.search(r"/answer\s+([A-Za-z][\w-]*)", text) or re.search(r"submit to ([A-Za-z][\w-]*)", text)
+    m = (re.search(r"/answer(?:@\w+)?\s+([A-Za-z][\w-]*)", text) or re.search(r"submit to ([A-Za-z][\w-]*)", text)
+         or re.search(r"/open(?:@\w+)?\s+([A-Za-z][\w-]*)", text))
     if m:
         return m.group(1)
     return re.sub(r"\W+", "-", title.lower()).strip("-")[:60] or "unknown"
@@ -149,7 +153,7 @@ def is_question(text: str) -> bool:
         return False
     first = text.strip().splitlines()[0]
     return bool(re.search(r"[\d.]+\s*marks?\)?\s*$", first) or AGENT_TEST.search(text)
-                or re.search(r"/answer\s+[A-Za-z][\w-]*\s+\S", text))
+                or re.search(r"/answer(?:@\w+)?\s+[A-Za-z][\w-]*\s+\S", text))
 
 
 def games_items(text: str) -> list[dict]:
