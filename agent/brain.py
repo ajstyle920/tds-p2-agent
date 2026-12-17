@@ -74,12 +74,32 @@ class Brain:
             self.budget.mark_exhausted()
         return True
 
+    def _for_provider(self, messages):
+        """Gemini needs a thought signature on every earlier tool call (calls made by another model get
+        Google's documented placeholder); OpenAI-style providers get the calls without that field."""
+        out = []
+        for m in messages:
+            if m.get("role") == "assistant" and m.get("tool_calls"):
+                m = dict(m)
+                calls = []
+                for c in m["tool_calls"]:
+                    c = dict(c)
+                    if self.provider == "fallback":
+                        c.setdefault("extra_content",
+                                     {"google": {"thought_signature": "skip_thought_signature_validator"}})
+                    else:
+                        c.pop("extra_content", None)
+                    calls.append(c)
+                m["tool_calls"] = calls
+            out.append(m)
+        return out
+
     async def _complete(self, messages, specs=TOOL_SPECS):
         last = None
         for attempt in range(6):
             model = self.active_model
             client = self.fallback if self.provider == "fallback" else self.llm
-            kw = dict(model=model, messages=messages, tools=specs, tool_choice="auto")
+            kw = dict(model=model, messages=self._for_provider(messages), tools=specs, tool_choice="auto")
             if self.provider == "aipipe" and not getattr(self, "_no_parallel_flag", False):
                 kw["parallel_tool_calls"] = False   # one tool call per turn (tools also enforce one send)
             if model.startswith("gpt-4"):
@@ -152,10 +172,14 @@ class Brain:
             msg = resp.choices[0].message
             entry = {"role": "assistant", "content": msg.content or ""}
             if msg.tool_calls:
-                entry["tool_calls"] = [
-                    {"id": tc.id, "type": "function",
-                     "function": {"name": tc.function.name, "arguments": tc.function.arguments or "{}"}}
-                    for tc in msg.tool_calls]
+                entry["tool_calls"] = []
+                for tc in msg.tool_calls:
+                    call = {"id": tc.id, "type": "function",
+                            "function": {"name": tc.function.name, "arguments": tc.function.arguments or "{}"}}
+                    sig = (getattr(tc, "model_extra", None) or {}).get("extra_content")
+                    if sig:   # Gemini 3: the thought signature must be sent back with the call
+                        call["extra_content"] = sig
+                    entry["tool_calls"].append(call)
             messages.append(entry)
             if not msg.tool_calls:
                 tools.finished = tools.finished or (msg.content or "No action needed.")

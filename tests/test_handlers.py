@@ -346,3 +346,57 @@ def test_brain_moves_on_when_backup_model_is_overloaded():
     r = asyncio.run(Brain(cfg, BTG(), None, lambda: Guard(cfg, {}), "A", fallback=FB()).run(
         "t", "x", provider="fallback"))
     assert seen == ["gemini-3.5-flash", "gemini-3.5-flash-lite"] and r["model"] == "gemini-3.5-flash-lite"
+
+
+def test_gemini_thought_signatures_are_sent_back_and_stripped_for_openai():
+    from agent.brain import Brain
+    from agent.tools import Guard
+    from tests.test_agent import FakeTG as BTG, make_cfg
+    import tempfile
+    from pathlib import Path
+    cfg = make_cfg(Path(tempfile.mkdtemp()))
+    cfg.fallback_api_key = "k"
+
+    class Fn:
+        name = "finish"
+        arguments = '{"summary": "ok"}'
+
+    class TC:
+        id = "c1"
+        type = "function"
+        function = Fn()
+        model_extra = {"extra_content": {"google": {"thought_signature": "SIG"}}}
+
+    class Msg:
+        content = ""
+        tool_calls = [TC()]
+
+    class Resp:
+        choices = [type("C", (), {"message": Msg()})()]
+
+    b = Brain(cfg, BTG(), None, lambda: Guard(cfg, {}), "A", fallback=None)
+    hist = [{"role": "user", "content": "x"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c0", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+                {"id": "c1", "type": "function", "function": {"name": "g", "arguments": "{}"},
+                 "extra_content": {"google": {"thought_signature": "SIG"}}}]}]
+    b.provider = "fallback"
+    calls = b._for_provider(hist)[1]["tool_calls"]
+    assert calls[0]["extra_content"]["google"]["thought_signature"] == "skip_thought_signature_validator"
+    assert calls[1]["extra_content"]["google"]["thought_signature"] == "SIG"
+    b.provider = "aipipe"
+    assert all("extra_content" not in c for c in b._for_provider(hist)[1]["tool_calls"])
+    assert "extra_content" in hist[1]["tool_calls"][1]      # history itself untouched
+
+    seen = []
+
+    class FB:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    seen.append(kw["messages"])
+                    return Resp()
+    r = asyncio.run(Brain(cfg, BTG(), None, lambda: Guard(cfg, {}), "A", fallback=FB()).run(
+        "t", "x", provider="fallback", include_telegram=False))
+    assert r["summary"] == "ok"
