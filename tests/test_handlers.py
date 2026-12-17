@@ -272,4 +272,77 @@ def test_brain_switches_to_backup_on_aipipe_429():
                     return Resp()
 
     r = asyncio.run(Brain(cfg, BTG(), Dead(), lambda: Guard(cfg, {}), "A", fallback=Good()).run("t", "gpt-5.4-mini"))
-    assert r["provider"] == "fallback" and seen == ["gemini-2.5-flash"]
+    assert r["provider"] == "fallback" and seen == ["gemini-3.5-flash"]
+
+
+def test_brain_steps_through_backup_models_when_one_is_retired():
+    from agent.brain import Brain
+    from agent.tools import Guard
+    from tests.test_agent import FakeTG as BTG, make_cfg
+    import tempfile
+    from pathlib import Path
+    cfg = make_cfg(Path(tempfile.mkdtemp()))
+    cfg.fallback_api_key = "k"
+    cfg.fallback_model = "gemini-2.5-flash,gemini-3.5-flash"
+
+    class Gone(Exception):
+        status_code = 404
+
+    class Msg:
+        content = "done"
+        tool_calls = None
+
+    class Resp:
+        choices = [type("C", (), {"message": Msg()})()]
+
+    seen = []
+
+    class FB:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    seen.append(kw["model"])
+                    if kw["model"] == "gemini-2.5-flash":
+                        raise Gone("This model models/gemini-2.5-flash is no longer available to new users.")
+                    return Resp()
+
+    r = asyncio.run(Brain(cfg, BTG(), None, lambda: Guard(cfg, {}), "A", fallback=FB()).run(
+        "t", "x", provider="fallback"))
+    assert seen == ["gemini-2.5-flash", "gemini-3.5-flash"] and r["model"] == "gemini-3.5-flash"
+
+
+def test_brain_moves_on_when_backup_model_is_overloaded():
+    from agent.brain import Brain
+    from agent.tools import Guard
+    from tests.test_agent import FakeTG as BTG, make_cfg
+    import tempfile
+    from pathlib import Path
+    cfg = make_cfg(Path(tempfile.mkdtemp()))
+    cfg.fallback_api_key = "k"
+
+    class Busy(Exception):
+        status_code = 503
+
+    class Msg:
+        content = "done"
+        tool_calls = None
+
+    class Resp:
+        choices = [type("C", (), {"message": Msg()})()]
+
+    seen = []
+
+    class FB:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    seen.append(kw["model"])
+                    if kw["model"] == "gemini-3.5-flash":
+                        raise Busy("Error code: 503")
+                    return Resp()
+
+    r = asyncio.run(Brain(cfg, BTG(), None, lambda: Guard(cfg, {}), "A", fallback=FB()).run(
+        "t", "x", provider="fallback"))
+    assert seen == ["gemini-3.5-flash", "gemini-3.5-flash-lite"] and r["model"] == "gemini-3.5-flash-lite"

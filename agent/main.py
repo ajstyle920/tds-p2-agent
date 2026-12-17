@@ -98,7 +98,7 @@ async def main():
     state = load_state(cfg)
     tg = TelegramIO(client, bot, group, me, state)
     llm = OpenAI(base_url=cfg.llm_base_url, api_key=cfg.llm_api_key)
-    fallback = (OpenAI(base_url=cfg.fallback_base_url, api_key=cfg.fallback_api_key, max_retries=1)
+    fallback = (OpenAI(base_url=cfg.fallback_base_url, api_key=cfg.fallback_api_key, max_retries=1, timeout=45)
                 if cfg.fallback_api_key else None)
     budget = Budget(cfg)
     owner = me.first_name or "the student"
@@ -259,12 +259,15 @@ async def main():
         save_state(cfg, state)
         fb = "no backup key"
         if fallback is not None:
-            try:
-                r = await asyncio.to_thread(fallback.chat.completions.create, model=cfg.fallback_model,
-                                            messages=[{"role": "user", "content": "Reply with OK"}], max_tokens=5)
-                fb = "backup LLM answered " + repr((r.choices[0].message.content or "").strip()[:10])
-            except Exception as e:  # noqa: BLE001
-                fb = f"backup LLM FAILED: {type(e).__name__}: {str(e)[:120]}"
+            fb = "backup LLM FAILED"
+            for m in [x.strip() for x in cfg.fallback_model.split(",") if x.strip()]:
+                try:
+                    await asyncio.to_thread(fallback.chat.completions.create, model=m,
+                                            messages=[{"role": "user", "content": "Reply with OK"}], max_tokens=200)
+                    fb = f"backup LLM {m} answered"
+                    break
+                except Exception as e:  # noqa: BLE001
+                    fb = f"backup LLM FAILED ({m}: {type(e).__name__})"
         await tg.notify_owner(f"🌙 Night watch on. {await budget.status_line()}; {fb}. Code handlers ready: "
                               "awake, test_agent, Agent Relay. /games every "
                               f"{night_poll / 60:.0f} min until 8 AM.")

@@ -1,6 +1,7 @@
 """The reasoning loop: model + tools until the task is done."""
 import asyncio
 import logging
+import re
 from datetime import datetime
 
 from .telegram_io import IST
@@ -56,11 +57,19 @@ class Brain:
         text = p.read_text()
         return text[-6000:] if len(text) > 6000 else text
 
+    def _fallback_models(self) -> list[str]:
+        return [m.strip() for m in self.cfg.fallback_model.split(",") if m.strip()]
+
+    def _next_fallback_model(self, current: str) -> str | None:
+        ms = self._fallback_models()
+        i = ms.index(current) if current in ms else -1
+        return ms[i + 1] if i + 1 < len(ms) else None
+
     def _switch_to_fallback(self, why) -> bool:
         if self.fallback is None or self.provider == "fallback":
             return False
         log.warning("AI Pipe unusable (%s); switching this run to the backup LLM %s", why, self.cfg.fallback_model)
-        self.provider, self.active_model = "fallback", self.cfg.fallback_model
+        self.provider, self.active_model = "fallback", self._fallback_models()[0]
         if self.budget is not None:
             self.budget.mark_exhausted()
         return True
@@ -97,6 +106,15 @@ class Brain:
                     log.warning("Model %s rejected request (%s); falling back to %s", model, e, self.cfg.model)
                     self.active_model = self.cfg.model
                     continue
+                if self.provider == "fallback" and (
+                        (status in (400, 404) and re.search(r"not (?:found|available|supported)|no longer available",
+                                                            text, re.I))
+                        or status in (500, 502, 503, 504) or re.search(r"timed? ?out", text, re.I)):
+                    nxt = self._next_fallback_model(model)
+                    if nxt:
+                        log.warning("Backup model %s unavailable (%s); trying %s", model, text[:80], nxt)
+                        self.active_model = nxt
+                        continue
                 if attempt >= 2 and self._switch_to_fallback(text[:120]):
                     continue
                 log.warning("LLM call failed (%s), retrying", e)
@@ -111,7 +129,7 @@ class Brain:
         self.active_model = model
         self.provider = provider if (provider != "fallback" or self.fallback is not None) else "aipipe"
         if self.provider == "fallback":
-            self.active_model = self.cfg.fallback_model
+            self.active_model = self._fallback_models()[0]
         guard = self.guard_factory()
         guard.scope = scope
         tools = Tools(self.cfg, self.tg, guard, self.cfg.notes_path)

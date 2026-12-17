@@ -56,18 +56,18 @@ class Budget:
         left = await self.aipipe_left()
         if kind == "ga6":
             if self.has_fallback:
-                return "fallback", self.cfg.fallback_model
+                return "fallback", self.cfg.fallback_model.split(",")[0].strip()
             if left is not None and left >= GA6_RESERVE:
                 return "aipipe", self.cfg.task_model
             return None
         if left is None or left >= P2_MIN:
             return "aipipe", self.cfg.task_model
         if self.has_fallback:
-            return "fallback", self.cfg.fallback_model
+            return "fallback", self.cfg.fallback_model.split(",")[0].strip()
         return "aipipe", self.cfg.model   # last resort; will likely be refused
 
     async def status_line(self) -> str:
         left = await self.aipipe_left()
         a = f"AI Pipe ${left:.2f} left this week" if left is not None else "AI Pipe budget unknown"
-        b = f"backup LLM {self.cfg.fallback_model} ready" if self.has_fallback else "NO backup LLM key"
+        b = f"backup LLM {self.cfg.fallback_model.split(',')[0].strip()} ready" if self.has_fallback else "NO backup LLM key"
         return f"{a}; {b}"
