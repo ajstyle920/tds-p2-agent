@@ -162,6 +162,10 @@ def test_publisher_pushes_to_remote(env, monkeypatch):
         {"path": "night/data.csv", "content": "x,y\n1,2\n"},
         {"path": "night/chart.png", "from_work_path": "chart.png"}]}))
     assert "Pushed." in out and "https://ajstyle920.github.io/tds-ga6-chart/night/data.csv" in out
+    import re as _re
+    sha = _re.search(r"commit: ([0-9a-f]{40})", out).group(1)
+    assert f"https://github.com/ajstyle920/tds-ga6-chart/blob/{sha}/night/data.csv" in out
+    assert "/blob/main/" not in out
     check = tmp / "check"
     subprocess.run(["git", "clone", "-q", str(remote), str(check)], check=True)
     assert (check / "night/data.csv").read_text() == "x,y\n1,2\n"
