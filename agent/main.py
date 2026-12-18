@@ -7,7 +7,7 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from openai import OpenAI
@@ -20,7 +20,7 @@ from .telegram_io import TelegramIO
 from . import scope as scope_mod
 from .dispatch import Dispatcher, catch_up
 from .budget import Budget
-from .handlers import Handlers
+from .handlers import Handlers, journal
 from .tools import Guard
 
 
@@ -108,6 +108,7 @@ async def main():
     handlers = Handlers(state, tg, lambda: save_state(cfg, state), owner)
     bot_id = bot.id
 
+    started = time.time()
     pending: list[tuple[str, int, str, object]] = []   # (chat, msg id, text, date)
     quiet_until = [0.0]
     run_lock = asyncio.Lock()  # one brain run at a time (Telegram and GA6 share it)
@@ -235,6 +236,7 @@ async def main():
                 async with run_lock:
                     status = await gb.poll()
                 if not status["logged_in"]:
+                    state["ga6_status"] = {"t": time.time(), "logged_in": False}
                     # A slow first page load (e.g. right after a restart) looks like "logged out". The saved
                     # login lasts weeks, so only warn after 30+ minutes of failures with fresh browsers.
                     state.setdefault("ga6_fail_since", time.time())
@@ -262,6 +264,14 @@ async def main():
                     if state.pop("ga6_logout_notified", None):
                         await tg.notify_owner("✅ GA6 login works again; ignore my earlier GA6 login warning.")
                     save_state(cfg, state)
+                state["ga6_status"] = {"t": time.time(), "open": bool(status["open"]), "best": status.get("best")}
+                if status.get("best") is not None and status.get("best") != state.get("ga6_best_logged"):
+                    if state.get("ga6_best_logged") is not None:
+                        journal(state, f"📈 GA6 chart best score is now {status['best']}")
+                    state["ga6_best_logged"] = status.get("best")
+                if state.get("paused"):
+                    await asyncio.sleep(poll_every)
+                    continue
                 if time.time() - state.get("ga6_last_ok", 0) > 3600:
                     log.info("GA6 watcher OK: logged in, chart %s, best score %s",
                              "OPEN" if status["open"] else "closed", status.get("best"))
@@ -309,34 +319,204 @@ async def main():
                     break
                 except Exception as e:  # noqa: BLE001
                     fb = f"backup LLM FAILED ({m}: {type(e).__name__})"
-        await tg.notify_owner(f"🌙 Night watch on. {await budget.status_line()}; {fb}. Code handlers ready: "
+        st_at = os.environ.get("SELFTEST_TIME", "23:00").strip()
+        paused = " ⏸ I'm PAUSED (send !resume)." if state.get("paused") else ""
+        await tg.notify_owner(f"🌙 Night watch on.{paused} {await budget.status_line()}; {fb}. Code handlers ready: "
                               "awake, test_agent, Agent Relay. /games every "
-                              f"{night_poll / 60:.0f} min until 8 AM.")
+                              f"{night_poll / 60:.0f} min until 8 AM."
+                              + (f" Live test (/test_agent) at {st_at}." if st_at else ""))
+
+    def ist_now():
+        return datetime.now(scope_mod.IST)
+
+    async def selftest_daily():
+        """Once a night (SELFTEST_TIME, default 23:00 IST) prove the whole path works: ask the bot for a
+        practice task; the normal pipeline answers it in code and reports 🧪 PASS/FAIL in Saved Messages."""
+        at = os.environ.get("SELFTEST_TIME", "23:00").strip()
+        if not at:
+            return
+        now = ist_now()
+        hh, mm = (int(x) for x in at.split(":"))
+        today = now.strftime("%Y-%m-%d")
+        if state.get("selftest_day") == today or (now.hour, now.minute) < (hh, mm):
+            return
+        if state.get("paused"):
+            state["selftest_day"] = today
+            save_state(cfg, state)
+            return
+        if await tg.owner_active():
+            if now.hour == 23 and now.minute >= 50:
+                state["selftest_day"] = today
+                save_state(cfg, state)
+                await tg.notify_owner("🧪 Skipped tonight's live test: you were active in the bot chat. "
+                                      "Send !selftest here if you want it.")
+            return   # try again on the next loop
+        state["selftest_day"] = today
+        await handlers.start_selftest("nightly")
+
+    def journal_since(ts: float) -> list[str]:
+        return [line for t, line in state.get("journal", []) if t >= ts]
+
+    async def summary(since: float, title: str):
+        lines = journal_since(since)
+        st = state.get("selftest") or {}
+        test = ""
+        if st.get("start", 0) >= since:
+            test = {"pass": "🧪 Live test: PASSED", "fail": "🧪 Live test: FAILED",
+                    "waiting": "🧪 Live test: still waiting"}.get(st.get("status"), "")
+        body = "\n".join("• " + l for l in lines[-25:]) if lines else "• Quiet: nothing needed me."
+        await tg.notify_owner(f"{title}\n{body}" + (f"\n{test}" if test else "") + f"\n{await budget.status_line()}")
+
+    async def morning_summary():
+        now = ist_now()
+        today = now.strftime("%Y-%m-%d")
+        if now.hour < 8 or now.hour >= 12 or state.get("morning_day") == today:
+            return
+        state["morning_day"] = today
+        save_state(cfg, state)
+        since = (now.replace(hour=20, minute=0, second=0, microsecond=0)
+                 - timedelta(days=1)).timestamp()
+        await summary(since, "☀️ Good morning. What I did since 8 PM:")
+
+    async def status_text() -> str:
+        now = time.time()
+        g = state.get("ga6_status") or {}
+        if not g:
+            ga6 = "GA6: not checked yet"
+        elif g.get("logged_in") is False:
+            ga6 = "GA6: ⚠️ looks logged out"
+        else:
+            ga6 = (f"GA6: logged in, chart {'OPEN' if g.get('open') else 'closed'}, best {g.get('best')}"
+                   f" (checked {(now - g['t']) / 60:.0f} min ago)")
+        relays = []
+        for rid, c in state.get("relays", {}).items():
+            if not c.get("submitted") and now <= c["deadline"] + 60:
+                miss = [i for i in range(1, c["n"] + 1) if str(i) not in c["frags"]]
+                relays.append(f"{rid}: have {len(c['frags'])}/{c['n']}" + (f", missing {miss}" if miss else ""))
+        st = state.get("selftest") or {}
+        test = (f"{st.get('status', '?').upper()} at "
+                f"{datetime.fromtimestamp(st['start'], scope_mod.IST):%d %b %I:%M %p}") if st.get("start") else "never"
+        last = state.get("last_games_check", 0)
+        return "\n".join([
+            "📊 Status: " + ("⏸ PAUSED (send !resume)" if state.get("paused") else "▶️ running"),
+            f"Up for {(now - started) / 3600:.1f} h · last /games check {(now - last) / 60:.0f} min ago"
+            if last else f"Up for {(now - started) / 3600:.1f} h",
+            await budget.status_line(),
+            ga6,
+            "Relay: " + ("; ".join(relays) if relays else "none open"),
+            f"Last live test: {test}",
+            f"Logged today: {len(journal_since(ist_now().replace(hour=0, minute=0, second=0).timestamp()))} item(s)",
+        ])
+
+    HELP = ("Commands (type here in Saved Messages):\n"
+            "!status  what I'm doing, budget, GA6, relays, last live test\n"
+            "!selftest  ask the bot for a practice task now and report PASS/FAIL\n"
+            "!check  run the /games check now\n"
+            "!summary  what I did in the last 24 h\n"
+            "!stop  pause everything (survives restarts)  ·  !resume  start again\n"
+            "!help  this list")
+
+    commands: list[str] = []
+
+    @client.on(events.NewMessage(chats=[me.id], pattern=r"^\s*!\w+"))
+    async def on_command(ev):
+        cmd = (ev.raw_text or "").strip().split()[0].lower()
+        log.info("Owner command: %s", cmd)
+        try:
+            if cmd in ("!status", "!s"):
+                await tg.notify_owner(await status_text())
+            elif cmd in ("!stop", "!pause"):
+                state["paused"] = True
+                save_state(cfg, state)
+                journal(state, "⏸ Paused by you")
+                await tg.notify_owner("⏸ Paused. I won't answer, open, post or submit anything until you send "
+                                      "!resume (this survives restarts).")
+            elif cmd in ("!resume", "!start"):
+                state.pop("paused", None)
+                state["last_games_check"] = 0   # look at /games right away
+                save_state(cfg, state)
+                journal(state, "▶️ Resumed by you")
+                await tg.notify_owner("▶️ Resumed. Checking /games now.")
+                wake.set()
+            elif cmd in ("!selftest", "!test", "!check") and state.get("paused"):
+                await tg.notify_owner("I'm paused; send !resume first.")
+            elif cmd in ("!selftest", "!test", "!check", "!summary"):
+                commands.append(cmd)
+                await tg.notify_owner({"!check": "🔎 Checking /games now…",
+                                       "!summary": "📝 Preparing the summary…"}.get(cmd, "🧪 Starting the live test…"))
+                wake.set()
+            else:
+                await tg.notify_owner(HELP)
+        except Exception as e:  # noqa: BLE001
+            log.warning("command %s failed: %s", cmd, e)
+
+    async def run_commands():
+        while commands:
+            cmd = commands.pop(0)
+            if cmd in ("!selftest", "!test"):
+                if state.get("paused"):
+                    await tg.notify_owner("I'm paused; send !resume first.")
+                else:
+                    await handlers.start_selftest("on request")
+            elif cmd == "!check":
+                if state.get("paused"):
+                    await tg.notify_owner("I'm paused; send !resume first.")
+                else:
+                    await dispatcher.routine_check()
+                    await tg.notify_owner("🔎 /games checked. Send !status or !summary for details.")
+            elif cmd == "!summary":
+                await summary(time.time() - 86400, "📝 What I did in the last 24 h:")
+
+    async def guarded(name, coro):
+        try:
+            await coro
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s failed: %s", name, e)
+
+    last_sweep = [time.time()]
+    sweep_every = float(os.environ.get("SWEEP_SECONDS", "120"))
 
     async def worker():
         while True:
             heartbeat()
             due = state.get("last_games_check", 0) + poll_interval() - time.time()
             cap = 45 if handlers.relay_active() else 120
+            if (state.get("selftest") or {}).get("status") == "waiting":
+                cap = 30
             try:
                 await asyncio.wait_for(wake.wait(), timeout=max(5, min(due, cap)))
                 await asyncio.sleep(3)  # let multi-part bot messages arrive
             except asyncio.TimeoutError:
                 pass
             wake.clear()
+            paused = bool(state.get("paused"))
             batch = list(pending)
             pending.clear()
-            if batch:
+            if time.time() - last_sweep[0] >= sweep_every:
+                # Telegram can drop live updates (reconnects, flood waits): re-read the bot chat every 2 min.
+                last_sweep[0] = time.time()
+                try:
+                    missed = await catch_up(tg, state)
+                    if missed:
+                        log.info("Sweep: %d bot message(s) found that no live event delivered", len(missed))
+                        batch.extend(missed)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("Sweep failed: %s", e)
+            if batch and not paused:
                 await dispatcher.handle_incoming(batch)
-            try:
-                await handlers.tick_all()
-            except Exception as e:  # noqa: BLE001
-                log.warning("Relay tick failed: %s", e)
-            try:
-                await night_report()
-            except Exception as e:  # noqa: BLE001
-                log.warning("Night report failed: %s", e)
-            if time.time() - state.get("last_games_check", 0) >= poll_interval():
+            elif batch:
+                for chat, mid, _t, _d in batch:
+                    if chat == "bot" and mid:
+                        state["last_bot_id"] = max(state.get("last_bot_id", 0), mid)
+                save_state(cfg, state)
+            await guarded("Commands", run_commands())
+            if not paused:
+                await guarded("Relay tick", handlers.tick_all())
+                await guarded("Self-test", selftest_daily())
+            await guarded("Self-test check", handlers.check_selftest())
+            await guarded("Night report", night_report())
+            await guarded("Morning summary", morning_summary())
+            if not paused and time.time() - state.get("last_games_check", 0) >= poll_interval():
                 try:
                     await dispatcher.routine_check()
                 except Exception as e:  # noqa: BLE001
@@ -347,6 +527,7 @@ async def main():
         while True:
             try:
                 await fn()
+                return          # the loop chose to stop (e.g. GA6_ENABLED=0): don't spin
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -370,6 +551,22 @@ async def main():
         since = datetime.fromtimestamp(last_alive, timezone.utc).astimezone(scope_mod.IST)
         await tg.notify_owner(f"⚠️ I was down for {down_for / 3600:.1f} h (since {since:%a %d %b %I:%M %p IST}). "
                               "Back online now and watching.")
+    if not state.get("announced_v4"):
+        await tg.notify_owner(
+            "Upgraded (v4):\n"
+            "• Agent Relay: if a teammate corrects a typo in their fragment, the latest post counts; wrong-length "
+            "fragments and old relays are ignored; if the bot rejects the trio I resubmit only a corrected one.\n"
+            f"• Live test every night at {os.environ.get('SELFTEST_TIME', '23:00') or 'off'}: I ask the bot for a "
+            "practice task and report 🧪 PASSED/FAILED here.\n"
+            "• If the bot says an answer is wrong, I re-solve once with its feedback and never resend the same "
+            "answer; I never retry when it says submissions are closed.\n"
+            "• ☀️ Morning summary at 8 AM of what I did overnight.\n"
+            "• Bot chat re-checked every 2 min, so no task is missed if Telegram drops a live update.\n\n"
+            + HELP)
+        state["announced_v4"] = True
+        state["announced_v3"] = True
+        state["announced_v2"] = True
+        save_state(cfg, state)
     if not state.get("announced_v3"):
         await tg.notify_owner(
             "Upgraded (v3): awake / test_agent / Agent Relay are now solved in plain code (no LLM needed). Relay: I "

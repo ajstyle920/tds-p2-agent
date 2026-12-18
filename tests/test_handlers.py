@@ -57,7 +57,8 @@ def test_blob_hash_matches_answers_the_bot_confirmed():
 
 def test_parse_awake_and_test():
     a = parse_blob_task(AWAKE_13)
-    assert a == {"kind": "awake", "line": "The moon has filed a bug report. 28BEFFBD9671", "qid": "awake-995b75d7df"}
+    assert a == {"kind": "awake", "line": "The moon has filed a bug report. 28BEFFBD9671", "qid": "awake-995b75d7df",
+                 "newline": False}
     t = parse_blob_task(TEST_13)
     assert t["kind"] == "test" and t["line"] == "Practice task UvntMtbyifFVDiPp"
     # formatted the way TelegramIO.click/format shows it
@@ -116,14 +117,23 @@ class FakeTG:
         self.n += 1
         self.sent.append((chat, text))
         if chat == "group":
-            self.group.insert(0, (True, text))
+            self.group.insert(0, (True, text, True))
         return self.n
 
     async def wait_new(self, chat, after, timeout=20):
         return self.bot_reply
 
     async def recent(self, chat, limit=50):
-        return list(self.group)
+        return [(m, t) for m, t, *_ in self.group]
+
+    async def recent_full(self, chat, limit=80):
+        now = time.time()
+        out = []
+        for i, g in enumerate(self.group):     # newest first; each post 1 s older than the one above
+            me, text = g[0], g[1]
+            agent = g[2] if len(g) > 2 else me
+            out.append({"id": 1000 - i, "me": me, "agent": agent, "text": text, "ts": now - i})
+        return out
 
     async def notify_owner(self, text):
         self.notes.append(text)

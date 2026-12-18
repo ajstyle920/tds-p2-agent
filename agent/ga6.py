@@ -206,7 +206,8 @@ class GA6Browser:
     async def logged_in(self) -> bool:
         """GA6 shows 'You are logged in as' only after its own sign-in check runs, so wait for it."""
         try:
-            await self.page.get_by_text("You are logged in as").first.wait_for(timeout=45000)
+            wait = float(os.environ.get("GA6_LOGIN_WAIT", "45"))
+            await self.page.get_by_text("You are logged in as").first.wait_for(timeout=wait * 1000)
             return True
         except Exception:  # noqa: BLE001
             return False

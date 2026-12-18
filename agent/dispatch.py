@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 
 from . import scope as S
-from .handlers import parse_relay
+from .handlers import CLOSED_REPLY, WRONG_REPLY, journal, parse_relay
 
 log = logging.getLogger("dispatch")
 FLOW_TTL = 2 * 3600
@@ -33,6 +33,7 @@ class Dispatcher:
         self.save = save_fn
         self.fetch_games = fetch_games_fn  # async () -> (message id, text)
         self.task_model = task_model
+        self._done_keys: list = []       # (chat, id, text hash) already dispatched: events + sweeps never double up
 
     def throttled(self, key: str, seconds: float) -> bool:
         if time.time() - self.state.get(key, 0) < seconds:
@@ -48,6 +49,7 @@ class Dispatcher:
         notified[v.key] = time.time()
         self.save()
         log.info("Out of scope, left for owner: %s (%s)", v.title, v.reason)
+        journal(self.state, f"📌 Left for you: {v.title} (deadline {fmt_deadline(v.deadline)})")
         await self.tg.notify_owner(f"📌 New question for YOU (I'm not answering it): {v.title} · "
                                    f"{v.marks or '?'} mark(s) · deadline: {fmt_deadline(v.deadline)}.")
 
@@ -59,7 +61,12 @@ class Dispatcher:
 
     async def handle_in_scope(self, v, sc: S.Scope, opening_text: str):
         handled = self.state.setdefault("handled", {})
-        if handled.get(sc.key, {}).get("status") == "done":
+        h = handled.get(sc.key, {})
+        if h.get("status") == "done":
+            return
+        if h.get("status") == "unconfirmed" and time.time() - h.get("t", 0) < 1800 and not sc.practice:
+            log.info("'%s' was tried %.0f min ago and not confirmed (owner alerted); not re-running yet",
+                     sc.key, (time.time() - h["t"]) / 60)
             return
         if await self.tg.owner_active():
             log.info("Owner active in bot chat; staying quiet on %s", sc.key)
@@ -76,27 +83,48 @@ class Dispatcher:
         self.save()
         trigger = (f"IN-SCOPE QUESTION ({v.reason}): '{v.title}' · {v.marks or '?'} mark(s) · "
                    f"deadline {fmt_deadline(v.deadline)}.\n\n{opening_text}")
+        wrong_retries = 0
+        why = "the bot never confirmed it"
         for attempt in range(1, MAX_FLOW_ATTEMPTS + 1):
             result = await self.run(trigger, self.task_model, scope=sc)
             if result and result.get("owner_active"):
                 return
             latest_id, latest_text = await self.tg.latest_incoming("bot")
-            st = S.flow_state(latest_text) if latest_id >= sc.start_msg_id else "unknown"
+            fresh = latest_id >= sc.start_msg_id
+            st = S.flow_state(latest_text) if fresh else "unknown"
             log.info("Flow %s after attempt %d: %s", sc.key, attempt, st)
             if st == "done":
                 handled[sc.key] = {"status": "done", "t": time.time()}
                 self.state.pop("active_flow", None)
+                journal(self.state, f"✅ {v.title}: answered (AI), bot confirmed")
                 self.save()
                 return
+            if fresh and CLOSED_REPLY.search(latest_text):
+                why = "the bot says it no longer takes answers"
+                break   # closed / no attempts left: never retry
+            if fresh and WRONG_REPLY.search(latest_text):
+                if wrong_retries >= 1:
+                    why = "the bot said the answer was wrong twice"
+                    break
+                wrong_retries += 1
+                done = "\n".join((result or {}).get("actions", [])[-6:]) or "(none recorded)"
+                log.info("Flow %s: bot said WRONG; one re-solve with its feedback", sc.key)
+                trigger = (f"The bot says the answer you sent for '{v.title}' is WRONG. Its reply (#{latest_id}):\n"
+                           f"{latest_text[:1500]}\n\nWhat you sent before:\n{done}\n\nRe-read the question "
+                           f"below, use the bot's feedback, and solve it again from scratch with a different method. "
+                           f"Send ONE corrected answer only if it is DIFFERENT from what you sent before; if you "
+                           f"can't do better, stop without sending.\n\nQuestion:\n{opening_text[:3000]}")
+                continue
             if st != "pending":
                 break
             trigger = (f"The flow for '{v.title}' is NOT finished. The bot's latest message (#{latest_id}) is:\n"
                        f"{latest_text[:2000]}\n\nDo the next step only, then read the reply.")
         handled[sc.key] = {"status": "unconfirmed", "t": time.time()}
+        journal(self.state, f"⚠️ {v.title}: not confirmed ({why})")
         self.save()
         _, latest_text = await self.tg.latest_incoming("bot")
-        await self.tg.notify_owner(f"⚠️ I couldn't confirm that '{v.title}' was submitted. Latest bot message:\n"
-                                   f"{latest_text[:600]}")
+        await self.tg.notify_owner(f"⚠️ I couldn't confirm that '{v.title}' was submitted ({why}). Latest bot "
+                                   f"message:\n{latest_text[:600]}")
         await self.alert_group(v, sc)
 
     async def alert_group(self, v, sc):
@@ -116,10 +144,17 @@ class Dispatcher:
         for chat, mid, text, date in batch:
             if chat == "bot" and mid:
                 self.state["last_bot_id"] = max(self.state.get("last_bot_id", 0), mid)   # for catch-up
-            if mid and mid <= self.tg.last_seen.get(chat, 0):
-                continue  # one of our own runs already read it
+            dk = (chat, mid, hashlib.sha1((text or "").encode()).hexdigest()[:10])
+            if mid and dk in self._done_keys:
+                continue  # the same message from both the live event and a catch-up sweep
+            self._done_keys = (self._done_keys + [dk])[-500:]
             when = date or datetime.now(timezone.utc)
-            if chat == "bot" and self.handlers is not None and parse_relay(text, when):
+            relay = chat == "bot" and self.handlers is not None and parse_relay(text, when)
+            if mid and mid <= self.tg.last_seen.get(chat, 0) and not (relay or S.is_question(text)):
+                continue  # a flow message one of our own runs already read. New QUESTIONS are never skipped
+                          # this way: they may have arrived while a run or a /games check was waiting for
+                          # some other reply. Their own question keys stop double answers.
+            if relay:
                 # Group relays: always post my fragment and submit once all are in (no LLM, any hour).
                 await self.handlers.try_handle(text, when)
                 continue
@@ -191,10 +226,16 @@ class Dispatcher:
                         continue
             if relay_like and not v.in_scope:
                 continue
-            sc = S.Scope(kind="question", key=occ, title=it["title"], text=(body or text), start_msg_id=mid)
+            # If the opened question carries its own id (/answer <id>), use it as the key, so the same question
+            # arriving as a live message is recognised as already handled.
+            idm = re.search(r"/answer(?:@\w+)?\s+([A-Za-z][\w-]*)\s", body or "")
+            key = idm.group(1) if idm and idm.group(1).lower() not in ("hash", "value") else occ
+            sc = S.Scope(kind="question", key=key, title=it["title"], text=(body or text), start_msg_id=mid)
             await self.handle_in_scope(v, sc, f"/games (message #{mid}) lists '{it['title']}' as: {status}. "
                                               f"I already pressed 'Open {it['title']}'; the bot showed:\n{(body or '')[:3000]}\n"
                                               "Read the question and complete it.")
+            if key != occ and key in handled:
+                handled[occ] = dict(handled[key])
         # forget appearances older than 3 days
         cutoff = time.time() - 3 * 86400
         for k in [k for k, t in first_seen.items() if t < cutoff]:

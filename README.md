@@ -95,6 +95,20 @@ From your phone, send `/test_agent` to @tdsiitmbot. The agent should pick up the
 
 ## Day to day
 
+**From your phone:** type these in Telegram **Saved Messages**; the agent replies there.
+
+| Command | What it does |
+|---|---|
+| `!status` | running/paused, AI budget, GA6 login and score, open relays, last live test |
+| `!selftest` | asks the bot for a practice task now; the agent answers it and reports 🧪 PASSED/FAILED |
+| `!check` | runs the /games check now |
+| `!summary` | what the agent did in the last 24 h |
+| `!stop` / `!resume` | pause everything (survives restarts) / start again |
+
+Automatic: 🌙 night check at 10:30 PM, 🧪 live test at 11 PM (`SELFTEST_TIME`), ☀️ summary at 8 AM.
+
+On the server:
+
 | What | Command (in `~/tds-p2-agent` on the VM) |
 |---|---|
 | See what it's doing | `docker compose logs -f --tail 100` |

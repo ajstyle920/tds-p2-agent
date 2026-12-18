@@ -125,12 +125,24 @@ def test_every_practice_task_runs():
     assert len(runs) == 2 and all(r["scope"].practice and r["scope"].key == "agent-test" for r in runs)
 
 
-def test_messages_our_run_already_read_are_skipped():
-    tg = TG()
+def test_flow_messages_our_run_already_read_are_skipped_but_questions_are_not():
+    import time as _t
+    tg = TG(latest=[(941, "Correct. completed!")])
     tg.last_seen["bot"] = 940
-    d, runs, _ = make(tg)
+    d, runs, state = make(tg)
+    # an ordinary flow message a run already read: ignored
+    go(d.handle_incoming([("bot", 939, "Thanks, noted.", at(15, 2, 55))]))
+    assert runs == []
+    # a NEW question that a /games check happened to read while waiting: still answered
     go(d.handle_incoming([("bot", 938, AWAKE, at(15, 2, 55))]))
-    assert runs == [] and tg.notes == []
+    assert len(runs) == 1
+    # the bot echoing the same question again (e.g. after /open): already done, not re-run
+    go(d.handle_incoming([("bot", 942, AWAKE, at(15, 2, 56))]))
+    assert len(runs) == 1
+    # a question that was tried minutes ago and not confirmed (owner alerted) isn't re-run at once
+    state["handled"]["awake-b043e95f54"] = {"status": "unconfirmed", "t": _t.time()}
+    go(d.handle_incoming([("bot", 943, AWAKE, at(15, 2, 57))]))
+    assert len(runs) == 1
 
 
 def test_catch_up_replays_only_new_recent_bot_messages():

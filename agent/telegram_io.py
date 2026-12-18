@@ -84,6 +84,20 @@ class TelegramIO:
         msgs = await self.client.get_messages(self.entity(chat), limit=max(1, min(limit, 100)))
         return [(bool(m.out or m.sender_id == self.me.id), m.message or "") for m in msgs if m]
 
+    async def recent_full(self, chat: str, limit: int = 80) -> list[dict]:
+        """Latest messages, newest first: id, me (my account), agent (sent by this agent), text, ts.
+        ts is the EDIT time when a message was edited, so a corrected post counts as the newer one."""
+        msgs = await self.client.get_messages(self.entity(chat), limit=max(1, min(limit, 100)))
+        mine = set(self.state.get("agent_sent_ids", []))
+        out = []
+        for m in msgs:
+            if not m:
+                continue
+            when = getattr(m, "edit_date", None) or m.date
+            out.append({"id": m.id, "me": bool(m.out or m.sender_id == self.me.id), "agent": m.id in mine,
+                        "text": m.message or "", "ts": when.timestamp() if when else 0.0})
+        return out
+
     async def send_dm(self, name: str, text: str) -> int:
         """Send a message in the private chat with a relay teammate (used only to hand back the Relay answer)."""
         ent = self.dm_entities.get(name)

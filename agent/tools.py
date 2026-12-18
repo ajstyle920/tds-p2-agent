@@ -81,6 +81,12 @@ SAFE_BUTTONS = {"games", "back to games", "refresh games"}
 CODE_RE = re.compile(r"(login|sign[- ]?in|verification|telegram)\s*code", re.I)
 
 
+def norm_answer(text: str) -> str:
+    """'/answer@tdsiitmbot q1  42 ' and '/answer q1 42' are the same answer."""
+    t = re.sub(r"^(/\w+)@\w+", r"\1", (text or "").strip())
+    return re.sub(r"\s+", " ", t).lower()
+
+
 class Guard:
     """Hard limits that hold whatever the model decides."""
 
@@ -100,6 +106,9 @@ class Guard:
             return "Blocked: Participation Guess questions are the owner's. Never send anything for them."
         if sc is None or sc.kind != "question":
             return "Blocked: this run has no in-scope bot question, so it may not message Telegram."
+        if norm_answer(t) in self.state.get("rejected_answers", {}).get(sc.key, []):
+            return ("Blocked: the bot already said this exact answer is WRONG. Send a DIFFERENT answer, or stop "
+                    "without sending if you can't find a better one.")
         if chat == "group" and not sc.allow_group:
             return "Blocked: the current question doesn't involve the group."
         if t.startswith("/"):
@@ -136,6 +145,17 @@ class Guard:
         if re.search(r"\breply with\b|\bsend (?:me |us )?(?:the|your)\b", latest_bot_text, re.I):
             return None
         return "Blocked: the bot's latest message doesn't ask for a plain reply."
+
+    def record_rejected(self, text: str) -> None:
+        """The bot said this answer is wrong: never send it again for this question."""
+        if self.scope is None or self.scope.kind != "question":
+            return
+        r = self.state.setdefault("rejected_answers", {})
+        lst = r.setdefault(self.scope.key, [])
+        if norm_answer(text) not in lst:
+            lst.append(norm_answer(text))
+        for k in list(r)[:-50]:
+            r.pop(k, None)
 
     def check_click(self, button_text: str, message_id: int | None = None) -> str | None:
         b = button_text.strip().lower()
@@ -279,6 +299,9 @@ class Tools:
         self.actions.append(f"→ {chat}: {text[:200]}")
         wait = 25 if chat == "bot" else 8
         reply = await self.tg.wait_new(chat, max(before, sent_id), timeout=wait)
+        from .handlers import WRONG_REPLY
+        if chat == "bot" and WRONG_REPLY.search(reply or ""):
+            self.guard.record_rejected(text)
         self._learn(reply)
         return f"Sent as #{sent_id}{note}.\nBot replied:\n{reply}\nRead this reply before deciding the next step."
 

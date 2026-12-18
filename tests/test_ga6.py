@@ -50,6 +50,7 @@ def env(tmp_path, monkeypatch):
     page = tmp_path / "ga6.html"
     page.write_text(FAKE)
     monkeypatch.setenv("GA6_URL", page.as_uri())
+    monkeypatch.setenv("GA6_LOGIN_WAIT", "3")
     import agent.ga6 as ga6
     importlib.reload(ga6)
     from tests.test_agent import make_cfg
